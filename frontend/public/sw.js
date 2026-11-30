@@ -86,6 +86,9 @@ self.addEventListener('fetch', (event) => {
     return;
   }
 
+  // Backend and other cross-origin requests must pass through without caching.
+  if (url.origin !== self.location.origin) return;
+
   // 2. Skip non-http/https (chrome-extension, blob, etc)
   if (!url.protocol.startsWith('http')) return;
 

@@ -1,4 +1,5 @@
-const API_BASE_URL = (import.meta as any).env?.VITE_API_BASE_URL || 'http://localhost:8005/api';
+const configuredApiBaseUrl = (import.meta as any).env?.VITE_API_BASE_URL || 'http://localhost:8005/api';
+const API_BASE_URL = `${configuredApiBaseUrl.replace(/\/+$/, '').replace(/\/api$/i, '')}/api`;
 
 export interface ApiResponse<T = any> {
   data: T;
@@ -499,7 +500,7 @@ class ApiClient {
 
   public async uploadAndRestoreDatabaseBackup(file: File) {
     const token = this.getToken();
-    const base = (import.meta as any).env?.VITE_API_BASE_URL || 'http://localhost:8000/api';
+    const base = API_BASE_URL;
     const formData = new FormData();
     formData.append('backup_file', file);
 
@@ -521,7 +522,7 @@ class ApiClient {
 
   public async downloadDatabaseBackup(id: number | string, filename: string) {
     const token = this.getToken();
-    const base = (import.meta as any).env?.VITE_API_BASE_URL || 'http://localhost:8000/api';
+    const base = API_BASE_URL;
     const res = await fetch(`${base}/backups/${id}/download`, {
       headers: {
         ...(token ? { 'Authorization': `Bearer ${token}` } : {})
