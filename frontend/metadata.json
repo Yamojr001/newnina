@@ -1,0 +1,6 @@
+{
+  "name": "Nina Plastic Manufacturing ERP",
+  "description": "Industrial resource planning and manufacturing ERP with RBAC user access control, sales order processing, live stock inventory balance, production recording, operational reporting, and receipt generation.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

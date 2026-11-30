@@ -1,0 +1,586 @@
+const API_BASE_URL = (import.meta as any).env?.VITE_API_BASE_URL || 'http://localhost:8005/api';
+
+export interface ApiResponse<T = any> {
+  data: T;
+  status: number;
+  message?: string;
+}
+
+export interface ConnectedDrive {
+  name: string;
+  path: string;
+  type: string;
+  free_space_bytes: number;
+  free_space_formatted: string;
+  total_space_formatted?: string;
+  is_writable: boolean;
+  is_connected: boolean;
+}
+
+export interface DirectoryBrowserResult {
+  current_path: string;
+  parent_path: string | null;
+  directories: Array<{
+    name: string;
+    path: string;
+    is_writable: boolean;
+  }>;
+  shortcuts?: Array<{
+    name: string;
+    path: string;
+  }>;
+  is_writable: boolean;
+  free_space_formatted: string;
+}
+
+class ApiClient {
+  private token: string | null = localStorage.getItem('nina_api_token');
+  private onUnauthorizedCallback: (() => void) | null = null;
+  private isLoggingOut = false;
+  private currentScope: 'official' | 'cash' | 'merged' = (localStorage.getItem('nina_system_scope') as any) || 'official';
+
+  public setScope(scope: 'official' | 'cash' | 'merged') {
+    this.currentScope = scope;
+    localStorage.setItem('nina_system_scope', scope);
+  }
+
+  public getScope(): 'official' | 'cash' | 'merged' {
+    return this.currentScope;
+  }
+
+  public setOnUnauthorized(cb: () => void) {
+    this.onUnauthorizedCallback = cb;
+  }
+
+  public setToken(token: string | null) {
+    this.token = token;
+    if (token) {
+      localStorage.setItem('nina_api_token', token);
+    } else {
+      localStorage.removeItem('nina_api_token');
+    }
+  }
+
+  public getToken(): string | null {
+    return this.token;
+  }
+
+  private async request<T = any>(endpoint: string, options: RequestInit = {}): Promise<T> {
+    const headers: Record<string, string> = {
+      'Content-Type': 'application/json',
+      'Accept': 'application/json',
+      'X-System-Scope': this.currentScope,
+      'X-Channel': this.currentScope,
+      ...(options.headers as Record<string, string>),
+    };
+
+    if (this.token) {
+      headers['Authorization'] = `Bearer ${this.token}`;
+    }
+
+    try {
+      const response = await fetch(`${API_BASE_URL}${endpoint}`, {
+        ...options,
+        headers,
+      });
+
+      if (response.status === 401) {
+        this.setToken(null);
+        if (this.onUnauthorizedCallback && endpoint !== '/logout' && endpoint !== '/login') {
+          this.onUnauthorizedCallback();
+        }
+      }
+
+      if (!response.ok) {
+        const errorData = await response.json().catch(() => ({}));
+        throw new Error(errorData.message || `HTTP error! status: ${response.status}`);
+      }
+
+      return await response.json();
+    } catch (err: any) {
+      console.warn(`[ApiClient] Network/API call failed for ${endpoint}:`, err.message);
+      throw err;
+    }
+  }
+
+  public async checkHealth(): Promise<boolean> {
+    try {
+      const res = await fetch(`${API_BASE_URL}/health`, {
+        method: 'GET',
+        headers: { 'Accept': 'application/json' },
+        signal: (AbortSignal as any).timeout ? (AbortSignal as any).timeout(2500) : undefined,
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  }
+
+  // Auth API
+  public async login(email: string, password: string) {
+    const res = await this.request('/login', {
+      method: 'POST',
+      body: JSON.stringify({ email, password }),
+    });
+    if (res.token) {
+      this.setToken(res.token);
+    }
+    return res;
+  }
+
+  public async getMe() {
+    return this.request('/me');
+  }
+
+  public async logout() {
+    if (this.isLoggingOut) return;
+    this.isLoggingOut = true;
+    try {
+      if (this.token) {
+        await this.request('/logout', { method: 'POST' });
+      }
+    } catch {
+      // Ignore network/auth errors during logout
+    } finally {
+      this.setToken(null);
+      this.isLoggingOut = false;
+    }
+  }
+
+  // Dashboard Stats
+  public async getDashboardStats() {
+    return this.request('/dashboard/stats');
+  }
+
+  // Products
+  public async getProducts(search?: string) {
+    const query = search ? `?search=${encodeURIComponent(search)}` : '';
+    return this.request(`/products${query}`);
+  }
+
+  public async createProduct(data: any) {
+    return this.request('/products', { method: 'POST', body: JSON.stringify(data) });
+  }
+
+  public async updateProduct(id: number | string, data: any) {
+    return this.request(`/products/${id}`, { method: 'PUT', body: JSON.stringify(data) });
+  }
+
+  public async deleteProduct(id: number | string) {
+    return this.request(`/products/${id}`, { method: 'DELETE' });
+  }
+
+  // Inventory
+  public async getInventory() {
+    return this.request('/inventory');
+  }
+
+  public async adjustStock(productId: number | string, quantityChange: number, reason: string) {
+    return this.request('/inventory/adjust', {
+      method: 'POST',
+      body: JSON.stringify({ 
+        product_id: productId, 
+        quantity_change: quantityChange,
+        quantity: Math.abs(quantityChange),
+        type: quantityChange >= 0 ? 'STOCK_IN' : 'STOCK_OUT',
+        reason 
+      }),
+    });
+  }
+
+  // Production Batches
+  public async getProductionBatches() {
+    return this.request('/production');
+  }
+
+  public async recordProductionBatch(data: {
+    productId: number | string;
+    quantityKg: number;
+    costPerUnitNaira: number;
+    supervisorName: string;
+    remarks?: string;
+    date?: string;
+  }) {
+    return this.request('/production', {
+      method: 'POST',
+      body: JSON.stringify({
+        product_id: data.productId,
+        quantity_kg: data.quantityKg,
+        cost_per_unit_naira: data.costPerUnitNaira,
+        supervisor_name: data.supervisorName,
+        remarks: data.remarks,
+        date: data.date,
+      }),
+    });
+  }
+
+  public async deleteProductionBatch(id: number | string) {
+    return this.request(`/production/${id}`, { method: 'DELETE' });
+  }
+
+  // Customers & Debts
+  public async getCustomers() {
+    return this.request('/customers');
+  }
+
+  public async createCustomer(data: any) {
+    return this.request('/customers', { method: 'POST', body: JSON.stringify(data) });
+  }
+
+  public async updateCustomer(id: number | string, data: any) {
+    return this.request(`/customers/${id}`, { method: 'PUT', body: JSON.stringify(data) });
+  }
+
+  public async deleteCustomer(id: number | string) {
+    return this.request(`/customers/${id}`, { method: 'DELETE' });
+  }
+
+  public async getAllLedgerEntries() {
+    return this.request('/ledger-entries');
+  }
+
+  public async getAllCustomerPayments() {
+    return this.request('/customer-payments');
+  }
+
+  public async getCustomerLedger(customerId: number | string) {
+    return this.request(`/customers/${customerId}/ledger`);
+  }
+
+  public async recordCustomerPayment(data: {
+    customerId: number | string;
+    amount: number;
+    paymentMethod: 'CASH' | 'BANK' | 'CHEQUE';
+    bankName?: string;
+    receiptNo?: string;
+    referenceNo?: string;
+    notes?: string;
+    date?: string;
+  }) {
+    return this.request('/customers/payment', {
+      method: 'POST',
+      body: JSON.stringify({
+        customer_id: data.customerId,
+        amount: data.amount,
+        payment_method: data.paymentMethod,
+        bank_name: data.bankName,
+        receipt_no: data.receiptNo,
+        reference_no: data.referenceNo,
+        notes: data.notes,
+        date: data.date,
+      }),
+    });
+  }
+
+  public async addDebt(data: {
+    customerId: number | string;
+    amount: number;
+    notes?: string;
+    date?: string;
+  }) {
+    return this.request('/customers/add-debt', {
+      method: 'POST',
+      body: JSON.stringify({
+        customer_id: data.customerId,
+        amount: data.amount,
+        notes: data.notes,
+        date: data.date,
+      }),
+    });
+  }
+
+  // Transactions & POS
+  public async getTransactions() {
+    return this.request('/transactions');
+  }
+
+  public async processSale(saleData: {
+    receiptNo?: string;
+    customerId?: number | string;
+    customerName?: string;
+    paymentMethod?: 'CASH' | 'BANK' | 'CREDIT';
+    paymentChannel?: 'CASH' | 'BANK';
+    settlementStatus?: 'PAID' | 'DEBT';
+    vatNumber?: string;
+    amountPaid?: number;
+    items: Array<{
+      productId: number | string;
+      unitPrice: number;
+      qty: number;
+      discountPercent?: number;
+    }>;
+  }) {
+    return this.request('/transactions', {
+      method: 'POST',
+      body: JSON.stringify({
+        receipt_no: saleData.receiptNo,
+        customer_id: saleData.customerId,
+        customer_name: saleData.customerName,
+        payment_method: saleData.paymentMethod || saleData.paymentChannel || 'CASH',
+        payment_channel: saleData.paymentChannel,
+        settlement_status: saleData.settlementStatus,
+        vat_number: saleData.vatNumber,
+        amount_paid: saleData.amountPaid,
+        items: saleData.items.map(item => ({
+          product_id: item.productId,
+          unit_price: item.unitPrice,
+          qty: item.qty,
+          discount_percent: item.discountPercent || 0,
+        })),
+      }),
+    });
+  }
+
+  public async deleteSale(id: number | string) {
+    return this.request(`/transactions/${id}`, { method: 'DELETE' });
+  }
+
+  public async updateTransaction(id: number | string, data: any) {
+    return this.request(`/transactions/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  // Expenses
+  public async getExpenses() {
+    return this.request('/expenses');
+  }
+
+  public async createExpense(data: {
+    category: string;
+    description: string;
+    amount: number;
+    paymentMethod: string;
+    spentBy: string;
+  }) {
+    return this.request('/expenses', {
+      method: 'POST',
+      body: JSON.stringify({
+        category: data.category,
+        description: data.description,
+        amount: data.amount,
+        payment_method: data.paymentMethod,
+        spent_by: data.spentBy,
+      }),
+    });
+  }
+
+  public async deleteExpense(id: number | string) {
+    return this.request(`/expenses/${id}`, { method: 'DELETE' });
+  }
+
+  // Idempotent Sync Processing for Offline Queue Mutations
+  public async syncOfflineMutations(mutations: Array<{
+    client_mutation_id: string;
+    entity_type: string;
+    action: string;
+    payload: any;
+  }>) {
+    return this.request('/sync/process', {
+      method: 'POST',
+      body: JSON.stringify({ mutations }),
+    });
+  }
+
+  // System Audit Logs
+  public async getAuditLogs(params?: { priority?: string; category?: string; search?: string; limit?: number }) {
+    const q = new URLSearchParams();
+    if (params?.priority && params.priority !== 'ALL') q.append('priority', params.priority);
+    if (params?.category && params.category !== 'ALL') q.append('category', params.category);
+    if (params?.search) q.append('search', params.search);
+    if (params?.limit) q.append('limit', params.limit.toString());
+    const queryStr = q.toString() ? `?${q.toString()}` : '';
+    return this.request(`/audit-logs${queryStr}`);
+  }
+
+  public async createAuditLog(entry: any) {
+    return this.request('/audit-logs', {
+      method: 'POST',
+      body: JSON.stringify(entry),
+    });
+  }
+
+  // Users Management
+  public async getUsers() {
+    return this.request('/users');
+  }
+
+  public async createUser(data: {
+    name: string;
+    username: string;
+    email: string;
+    password?: string;
+    role: string;
+    vat_mode?: string;
+    permissions?: string[];
+  }) {
+    return this.request('/users', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  public async updateUser(id: string | number, data: any) {
+    return this.request(`/users/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  public async deleteUser(id: string | number) {
+    return this.request(`/users/${id}`, { method: 'DELETE' });
+  }
+
+  // Password Management
+  public async changePassword(data: {
+    current_password: string;
+    new_password: string;
+    new_password_confirmation: string;
+  }) {
+    return this.request('/user/change-password', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  public async resetUserPassword(userId: string | number, data: {
+    password: string;
+    password_confirmation?: string;
+  }) {
+    return this.request(`/users/${userId}/reset-password`, {
+      method: 'POST',
+      body: JSON.stringify({
+        password: data.password,
+        password_confirmation: data.password_confirmation || data.password,
+      }),
+    });
+  }
+
+  // Automated Database Backups & External Drive Management
+  public async getDatabaseBackups() {
+    return this.request('/backups');
+  }
+
+  public async triggerDatabaseBackup() {
+    return this.request('/backups/run', { method: 'POST' });
+  }
+
+  public async testExternalDrivePath(path: string) {
+    return this.request('/backups/test-external', {
+      method: 'POST',
+      body: JSON.stringify({ path }),
+    });
+  }
+
+  public async getConnectedDrives(): Promise<{ status: string; data: ConnectedDrive[] }> {
+    return this.request('/backups/connected-drives');
+  }
+
+  public async browseDirectories(path?: string): Promise<{ status: string; data: DirectoryBrowserResult }> {
+    const query = path ? `?path=${encodeURIComponent(path)}` : '';
+    return this.request(`/backups/browse-directories${query}`);
+  }
+
+  public async updateBackupConfig(data: { external_path?: string; external_path_2?: string; retention_count_local?: number }) {
+    return this.request('/backups/config', {
+      method: 'POST',
+      body: JSON.stringify(data),
+    });
+  }
+
+  public async deleteDatabaseBackup(id: number | string) {
+    return this.request(`/backups/${id}`, { method: 'DELETE' });
+  }
+
+  public async restoreDatabaseBackup(id: number | string) {
+    return this.request(`/backups/${id}/restore`, { method: 'POST' });
+  }
+
+  public async uploadAndRestoreDatabaseBackup(file: File) {
+    const token = this.getToken();
+    const base = (import.meta as any).env?.VITE_API_BASE_URL || 'http://localhost:8000/api';
+    const formData = new FormData();
+    formData.append('backup_file', file);
+
+    const res = await fetch(`${base}/backups/upload-restore`, {
+      method: 'POST',
+      headers: {
+        'Accept': 'application/json',
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+      },
+      body: formData,
+    });
+
+    const data = await res.json();
+    if (!res.ok) {
+      throw new Error(data.message || 'Database restore failed');
+    }
+    return data;
+  }
+
+  public async downloadDatabaseBackup(id: number | string, filename: string) {
+    const token = this.getToken();
+    const base = (import.meta as any).env?.VITE_API_BASE_URL || 'http://localhost:8000/api';
+    const res = await fetch(`${base}/backups/${id}/download`, {
+      headers: {
+        ...(token ? { 'Authorization': `Bearer ${token}` } : {})
+      }
+    });
+
+    if (!res.ok) {
+      throw new Error(`Failed to download backup: ${res.statusText}`);
+    }
+
+    const blob = await res.blob();
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement('a');
+    link.href = url;
+    link.download = filename;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }
+
+  // --- Dual-System Engine & Balance Alteration APIs ---
+
+  public async alterCustomerBalance(
+    customerId: string,
+    channel: 'official' | 'cash',
+    newOpeningDebt: number,
+    reason: string
+  ): Promise<{ message: string; customer: any }> {
+    return this.request(`/customers/${customerId}/alter-balance`, {
+      method: 'POST',
+      body: JSON.stringify({
+        channel,
+        new_opening_debt: newOpeningDebt,
+        reason,
+      }),
+    });
+  }
+
+  public async getSystemSettings(): Promise<{ settings: any }> {
+    return this.request('/settings');
+  }
+
+  public async toggleBalanceLock(
+    target: 'official' | 'cash' | 'both',
+    lock: boolean
+  ): Promise<{ message: string; settings: any }> {
+    return this.request('/settings/toggle-lock', {
+      method: 'POST',
+      body: JSON.stringify({ target, lock }),
+    });
+  }
+
+  public async updateSystemSettings(data: any): Promise<{ message: string; settings: any }> {
+    return this.request('/settings', {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+}
+
+export const apiClient = new ApiClient();

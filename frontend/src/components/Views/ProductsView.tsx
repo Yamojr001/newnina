@@ -1,0 +1,819 @@
+import React, { useState, useMemo } from 'react';
+import { useERP } from '../../context/ERPContext';
+import { Product } from '../../types';
+import { 
+  Package, 
+  Plus, 
+  Search, 
+  EditPencil, 
+  Trash, 
+  Filter, 
+  WarningTriangle, 
+  Box, 
+  GraphUp, 
+  FloppyDisk,
+  Bank,
+  Coins,
+  Network,
+  Printer
+} from 'iconoir-react';
+import { PrintPriceListModal } from '../Products/PrintPriceListModal';
+
+export const ProductsView: React.FC = () => {
+  const { products, addProduct, updateProduct, deleteProduct, hasPermission, requestAdminAuth, systemScope } = useERP();
+  
+  const isOfficial = systemScope === 'official';
+  const isCash = systemScope === 'cash';
+  const isMerged = systemScope === 'merged';
+
+  const getProductStock = (p: Product) => {
+    if (isOfficial) return Number(p.official_stock !== undefined ? p.official_stock : p.stockQuantity) || 0;
+    if (isCash) return Number(p.cash_stock !== undefined ? p.cash_stock : 0) || 0;
+    return Number(p.total_stock) || ((Number(p.official_stock) || 0) + (Number(p.cash_stock) || 0));
+  };
+
+  const getProductPrice = (p: Product) => {
+    if (isOfficial) return p.official_price !== undefined ? p.official_price : p.unitPrice;
+    if (isCash) return p.cash_price !== undefined ? p.cash_price : p.unitPrice;
+    return p.official_price !== undefined ? p.official_price : p.unitPrice;
+  };
+
+  // Search & Filters
+  const [searchTerm, setSearchTerm] = useState<string>('');
+  const [selectedCategory, setSelectedCategory] = useState<string>('ALL');
+  const [stockFilter, setStockFilter] = useState<'ALL' | 'IN_STOCK' | 'LOW_STOCK' | 'DEFICIT'>('ALL');
+
+  // Modals state
+  const [showAddModal, setShowAddModal] = useState<boolean>(false);
+  const [showPrintModal, setShowPrintModal] = useState<boolean>(false);
+  const [editingProduct, setEditingProduct] = useState<(Omit<Product, 'costPerUnit' | 'unitPrice'> & { costPerUnit?: number | string; unitPrice?: number | string }) | null>(null);
+
+  // New Product Form State
+  const [newSku, setNewSku] = useState('');
+  const [newName, setNewName] = useState('');
+  const [newCategory, setNewCategory] = useState('General');
+  const [newCustomCategory, setNewCustomCategory] = useState('');
+  const [newUnit, setNewUnit] = useState<string>('pcs');
+  const [newUnitPrice, setNewUnitPrice] = useState<number | string>(3500);
+  const [newCostPerUnit, setNewCostPerUnit] = useState<number | string>('');
+  const [newStockQuantity, setNewStockQuantity] = useState<number>(500);
+  const [newReorderPoint, setNewReorderPoint] = useState<number>(100);
+  const [newLocation, setNewLocation] = useState('Finished Goods Bay A');
+
+  // Unique Categories from products list
+  const categoriesList = useMemo(() => {
+    const set = new Set<string>();
+    products.forEach(p => {
+      if (p.category) set.add(p.category);
+    });
+    return Array.from(set);
+  }, [products]);
+
+  // Analytics Metrics
+  const totalProducts = products.length;
+  
+  const totalStockValuation = useMemo(() => {
+    return products.reduce((sum, p) => sum + (Math.max(0, getProductStock(p)) * (getProductPrice(p) ?? 0)), 0);
+  }, [products, isOfficial, isCash, isMerged]);
+
+  const lowStockCount = useMemo(() => {
+    return products.filter(p => getProductStock(p) <= p.reorderPoint).length;
+  }, [products, isOfficial, isCash, isMerged]);
+
+  // Filtered Products List
+  const filteredProducts = useMemo(() => {
+    return products.filter(p => {
+      // Text Search
+      const matchesSearch = 
+        p.name.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        p.sku.toLowerCase().includes(searchTerm.toLowerCase()) ||
+        (p.category && p.category.toLowerCase().includes(searchTerm.toLowerCase()));
+
+      // Category Filter
+      const matchesCategory = selectedCategory === 'ALL' || p.category === selectedCategory;
+
+      // Stock Status Filter
+      let matchesStock = true;
+      if (stockFilter === 'LOW_STOCK') {
+        matchesStock = p.stockQuantity > 0 && p.stockQuantity <= p.reorderPoint;
+      } else if (stockFilter === 'DEFICIT') {
+        matchesStock = p.stockQuantity <= 0;
+      } else if (stockFilter === 'IN_STOCK') {
+        matchesStock = p.stockQuantity > p.reorderPoint;
+      }
+
+      return matchesSearch && matchesCategory && matchesStock;
+    });
+  }, [products, searchTerm, selectedCategory, stockFilter]);
+
+  // Open Create Modal
+  const handleOpenAddModal = () => {
+    setNewSku(`NP-SKU-${Math.floor(1000 + Math.random() * 9000)}`);
+    setNewName('');
+    setNewCategory('General');
+    setNewCustomCategory('');
+    setNewUnit('pcs');
+    setNewUnitPrice(0);
+    setNewCostPerUnit('');
+    setNewStockQuantity(500);
+    setNewReorderPoint(100);
+    setNewLocation('Finished Goods Bay A');
+    setShowAddModal(true);
+  };
+
+  // Submit Create Product
+  const handleCreateProduct = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (!newName.trim()) {
+      alert('Product Name is required.');
+      return;
+    }
+
+    const finalSku = newSku.trim() || `NP-SKU-${Math.floor(1000 + Math.random() * 9000)}`;
+    const finalCategory = newCategory === 'OTHER' ? (newCustomCategory.trim() || 'General') : newCategory;
+
+    addProduct({
+      sku: finalSku,
+      name: newName.trim(),
+      category: finalCategory,
+      unit: newUnit,
+      unitPrice: Number(newUnitPrice) || 0,
+      costPerUnit: Number(newCostPerUnit) || 0,
+      stockQuantity: Number(newStockQuantity) || 0,
+      reorderPoint: Number(newReorderPoint) || 100,
+      location: newLocation.trim() || 'Finished Goods Bay A'
+    });
+
+    setShowAddModal(false);
+    alert(`New product "${newName}" created successfully and added to master catalog!`);
+  };
+
+  // Submit Edit Product
+  const handleSaveEdit = (e: React.FormEvent) => {
+    e.preventDefault();
+    if (editingProduct) {
+      const sanitized: Product = {
+        ...editingProduct,
+        unitPrice: Number(editingProduct.unitPrice) || 0,
+        costPerUnit: Number(editingProduct.costPerUnit) || 0,
+        stockQuantity: Number(editingProduct.stockQuantity) || 0,
+        reorderPoint: Number(editingProduct.reorderPoint) || 0
+      };
+      updateProduct(sanitized);
+      setEditingProduct(null);
+      alert(`Product "${sanitized.name}" details updated successfully!`);
+    }
+  };
+
+  return (
+    <div className="space-y-6 font-sans select-none">
+      {/* Top Page Header */}
+      <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-4 pb-3 border-b border-[#c5c6cd]">
+        <div>
+          <div className="flex items-center gap-2">
+            <h2 className="text-xl font-bold text-[#091426] flex items-center gap-2">
+              <Package className="w-6 h-6 text-sky-600" />
+              Master Product Catalog & Inventory Management
+            </h2>
+          </div>
+          <p className="text-xs text-[#45474c] mt-0.5">
+            Register, edit, update prices, manage stock quantities, and audit warehouse SKU records
+          </p>
+        </div>
+
+        <div className="flex items-center gap-2">
+          <button
+            onClick={() => setShowPrintModal(true)}
+            className="px-3.5 py-2 bg-white hover:bg-slate-50 text-[#091426] text-xs font-bold rounded flex items-center gap-1.5 transition-colors cursor-pointer border border-[#c5c6cd] uppercase tracking-wider shadow-2xs"
+            title="Print master product catalog and price list"
+          >
+            <Printer className="w-4 h-4 text-[#45474c]" />
+            <span>Print Price List</span>
+          </button>
+
+          {hasPermission('manage_products') && (
+            <button
+              onClick={handleOpenAddModal}
+              className="px-4 py-2 bg-[#091426] text-white text-xs font-bold rounded flex items-center gap-1.5 hover:bg-[#122442] shadow-sm transition-colors uppercase tracking-wider"
+            >
+              <Plus className="w-4 h-4 text-emerald-400" />
+              + Register New Product Item
+            </button>
+          )}
+        </div>
+      </div>
+
+      {/* Analytics KPI Row */}
+      <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4">
+        {/* Total Products */}
+        <div className="bg-white border border-[#c5c6cd] p-4 rounded shadow-2xs flex items-center justify-between">
+          <div>
+            <span className="text-[10px] font-bold text-[#45474c] uppercase tracking-wider block">Total Catalog Products</span>
+            <span className="text-2xl font-black font-mono-data text-[#091426] mt-1 block">
+              {totalProducts} <span className="text-xs font-normal text-slate-500">Items</span>
+            </span>
+          </div>
+          <div className="p-3 bg-sky-50 text-sky-700 rounded border border-sky-200">
+            <Box className="w-5 h-5" />
+          </div>
+        </div>
+
+        {/* Total Stock Valuation */}
+        <div className="bg-white border border-[#c5c6cd] p-4 rounded shadow-2xs flex items-center justify-between">
+          <div>
+            <span className="text-[10px] font-bold text-[#45474c] uppercase tracking-wider block">Stock Valuation (Retail)</span>
+            <span className="text-2xl font-black font-mono-data text-emerald-700 mt-1 block">
+              ₦{totalStockValuation.toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+            </span>
+          </div>
+          <div className="p-3 bg-emerald-50 text-emerald-700 rounded border border-emerald-200">
+            <GraphUp className="w-5 h-5" />
+          </div>
+        </div>
+
+        {/* Low Stock Alerts */}
+        <div className="bg-white border border-[#c5c6cd] p-4 rounded shadow-2xs flex items-center justify-between">
+          <div>
+            <span className="text-[10px] font-bold text-[#45474c] uppercase tracking-wider block">Low Stock Alerts</span>
+            <span className="text-2xl font-black font-mono-data text-amber-600 mt-1 block">
+              {lowStockCount} <span className="text-xs font-normal text-slate-500">SKUs</span>
+            </span>
+          </div>
+          <div className="p-3 bg-amber-50 text-amber-700 rounded border border-amber-200">
+            <WarningTriangle className="w-5 h-5" />
+          </div>
+        </div>
+
+        {/* Active Categories */}
+        <div className="bg-white border border-[#c5c6cd] p-4 rounded shadow-2xs flex items-center justify-between">
+          <div>
+            <span className="text-[10px] font-bold text-[#45474c] uppercase tracking-wider block">Product Categories</span>
+            <span className="text-2xl font-black font-mono-data text-purple-800 mt-1 block">
+              {categoriesList.length} <span className="text-xs font-normal text-slate-500">Categories</span>
+            </span>
+          </div>
+          <div className="p-3 bg-purple-50 text-purple-700 rounded border border-purple-200">
+            <Package className="w-5 h-5" />
+          </div>
+        </div>
+      </div>
+
+      {/* Filter & Control Bar */}
+      <div className="bg-white border border-[#c5c6cd] p-3.5 rounded shadow-2xs space-y-3">
+        <div className="flex flex-col md:flex-row items-center justify-between gap-3">
+          {/* Search Box */}
+          <div className="relative w-full md:w-80">
+            <Search className="w-4 h-4 text-slate-400 absolute left-3 top-2.5" />
+            <input
+              type="text"
+              value={searchTerm}
+              onChange={(e) => setSearchTerm(e.target.value)}
+              placeholder="Search product name, SKU code, category..."
+              className="w-full pl-9 pr-8 py-1.5 border border-[#c5c6cd] rounded text-xs text-[#091426] font-semibold bg-white focus:outline-none focus:border-[#091426]"
+            />
+            {searchTerm && (
+              <button onClick={() => setSearchTerm('')} className="absolute right-2.5 top-2 text-slate-400 hover:text-slate-600 text-xs font-bold">
+                ✕
+              </button>
+            )}
+          </div>
+
+          {/* Category Filter & Stock Filter */}
+          <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
+            <div className="flex items-center gap-1.5 text-xs text-[#45474c] font-bold">
+              <Filter className="w-3.5 h-3.5 text-slate-500" />
+              <span>Category:</span>
+              <select
+                value={selectedCategory}
+                onChange={(e) => setSelectedCategory(e.target.value)}
+                className="border border-[#c5c6cd] px-2.5 py-1.5 rounded text-xs bg-white text-[#091426] font-bold focus:outline-none"
+              >
+                <option value="ALL">All Categories ({products.length})</option>
+                {categoriesList.map(cat => (
+                  <option key={cat} value={cat}>{cat}</option>
+                ))}
+              </select>
+            </div>
+
+            <div className="flex items-center gap-1.5 text-xs text-[#45474c] font-bold">
+              <span>Stock Status:</span>
+              <select
+                value={stockFilter}
+                onChange={(e) => setStockFilter(e.target.value as any)}
+                className="border border-[#c5c6cd] px-2.5 py-1.5 rounded text-xs bg-white text-[#091426] font-bold focus:outline-none"
+              >
+                <option value="ALL">All Stock Levels</option>
+                <option value="IN_STOCK">In Stock (Healthy)</option>
+                <option value="LOW_STOCK">Low Stock Alert</option>
+                <option value="DEFICIT">Out of Stock / Deficit</option>
+              </select>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Main Master Product Table */}
+      <div className="bg-white border border-[#c5c6cd] rounded shadow-2xs overflow-hidden">
+        <div className="overflow-x-auto">
+          <table className="w-full text-left border-collapse text-xs">
+            <thead className="bg-[#eef4ff] border-b border-[#c5c6cd] font-bold text-[#45474c] uppercase tracking-wider text-[11px]">
+              <tr>
+                <th className="p-3 border-r border-[#c5c6cd]">SKU Code</th>
+                <th className="p-3 border-r border-[#c5c6cd]">Product Name & Category</th>
+                <th className="p-3 border-r border-[#c5c6cd]">Selling Unit</th>
+                {isMerged ? (
+                  <>
+                    <th className="p-3 border-r border-[#c5c6cd] text-right text-blue-900">Price 1 (₦)</th>
+                    <th className="p-3 border-r border-[#c5c6cd] text-right text-emerald-800">Price 2 (₦)</th>
+                    <th className="p-3 border-r border-[#c5c6cd] text-right text-blue-900">Stock 1</th>
+                    <th className="p-3 border-r border-[#c5c6cd] text-right text-emerald-800">Stock 2</th>
+                    <th className="p-3 border-r border-[#c5c6cd] text-right font-black">Total Stock</th>
+                  </>
+                ) : (
+                  <>
+                    <th className="p-3 border-r border-[#c5c6cd] text-right">Unit Price (₦)</th>
+                    <th className="p-3 border-r border-[#c5c6cd] text-right">Cost Price (₦)</th>
+                    <th className="p-3 border-r border-[#c5c6cd] text-right">Available Stock</th>
+                  </>
+                )}
+                <th className="p-3 border-r border-[#c5c6cd] text-center">Reorder Level</th>
+                <th className="p-3 text-center">Actions</th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-[#c5c6cd]/50">
+              {filteredProducts.length === 0 ? (
+                <tr>
+                  <td colSpan={isMerged ? 10 : 8} className="p-10 text-center text-slate-500 italic space-y-2">
+                    <Package className="w-8 h-8 text-slate-300 mx-auto" />
+                    <p className="font-bold">No product items found in catalog matching your filters.</p>
+                    <p className="text-xs text-slate-400">Try clearing your search query or add a new product item.</p>
+                  </td>
+                </tr>
+              ) : (
+                filteredProducts.map((p) => {
+                  const currentStockVal = getProductStock(p);
+                  const isLowStock = currentStockVal <= p.reorderPoint && currentStockVal > 0;
+                  const isDeficit = currentStockVal <= 0;
+                  const currentPriceVal = getProductPrice(p);
+
+                  return (
+                    <tr key={p.id} className="hover:bg-slate-50/80 transition-colors">
+                      {/* SKU */}
+                      <td className="p-3 border-r border-[#c5c6cd]/50 font-mono-data font-bold text-sky-800 text-xs">
+                        {p.sku}
+                      </td>
+
+                      {/* Product Name & Category */}
+                      <td className="p-3 border-r border-[#c5c6cd]/50">
+                        <div className="font-bold text-[#091426] text-xs">{p.name}</div>
+                        <div className="flex items-center gap-1.5 mt-0.5">
+                          <span className="px-1.5 py-0.5 bg-slate-100 text-slate-700 border border-slate-200 rounded font-bold text-[10px] uppercase">
+                            {p.category || 'General'}
+                          </span>
+                        </div>
+                      </td>
+
+                      {/* Selling Unit */}
+                      <td className="p-3 border-r border-[#c5c6cd]/50 font-bold text-slate-700 uppercase">
+                        {p.unit}
+                      </td>
+
+                      {/* Selling Price & Stock rendering */}
+                      {isMerged ? (
+                        <>
+                          <td className="p-3 border-r border-[#c5c6cd]/50 text-right font-mono-data font-bold text-blue-900">
+                            ₦{Number(p.official_price ?? p.unitPrice ?? 0).toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+                          </td>
+                          <td className="p-3 border-r border-[#c5c6cd]/50 text-right font-mono-data font-bold text-emerald-800">
+                            ₦{Number(p.cash_price ?? p.unitPrice ?? 0).toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+                          </td>
+                          <td className="p-3 border-r border-[#c5c6cd]/50 text-right font-mono-data font-semibold text-blue-900">
+                            {(p.official_stock ?? p.stockQuantity).toLocaleString()} {p.unit}
+                          </td>
+                          <td className="p-3 border-r border-[#c5c6cd]/50 text-right font-mono-data font-semibold text-emerald-800">
+                            {(p.cash_stock ?? 0).toLocaleString()} {p.unit}
+                          </td>
+                          <td className="p-3 border-r border-[#c5c6cd]/50 text-right font-mono-data font-bold text-slate-900">
+                            {currentStockVal.toLocaleString()} {p.unit}
+                          </td>
+                        </>
+                      ) : (
+                        <>
+                          <td className="p-3 border-r border-[#c5c6cd]/50 text-right font-mono-data font-extrabold text-emerald-800 text-xs">
+                            {currentPriceVal !== null && (currentPriceVal || 0) > 0 ? (
+                              `₦${Number(currentPriceVal).toLocaleString('en-NG', { minimumFractionDigits: 2 })}`
+                            ) : (
+                              <span className="text-[10px] text-amber-700 bg-amber-50 px-1.5 py-0.5 rounded border border-amber-200 font-bold">
+                                Unpriced
+                              </span>
+                            )}
+                          </td>
+                          <td className="p-3 border-r border-[#c5c6cd]/50 text-right font-mono-data font-bold text-slate-600 text-xs">
+                            ₦{(p.costPerUnit || 0).toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+                          </td>
+                          <td className="p-3 border-r border-[#c5c6cd]/50 text-right font-mono-data">
+                            <span className={`px-2 py-0.5 rounded font-black text-xs inline-block ${
+                              isDeficit 
+                                ? 'bg-purple-100 text-purple-900 border border-purple-300' 
+                                : isLowStock 
+                                ? 'bg-amber-100 text-amber-900 border border-amber-300' 
+                                : 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                            }`}>
+                              {currentStockVal.toLocaleString()} {p.unit}
+                            </span>
+                          </td>
+                        </>
+                      )}
+
+                      {/* Reorder Level */}
+                      <td className="p-3 border-r border-[#c5c6cd]/50 text-center font-mono-data font-bold text-slate-600">
+                        {p.reorderPoint} {p.unit}
+                      </td>
+
+                      {/* Actions */}
+                      <td className="p-3 text-center">
+                        {hasPermission('manage_products') ? (
+                          <div className="flex items-center justify-center gap-1.5">
+                            <button
+                              onClick={() => setEditingProduct({
+                                ...p,
+                                costPerUnit: (p.costPerUnit && p.costPerUnit !== 0) ? p.costPerUnit : '',
+                                unitPrice: (p.unitPrice && p.unitPrice !== 0) ? p.unitPrice : ''
+                              })}
+                              className="px-2 py-1 bg-[#091426] text-white rounded text-[11px] font-bold flex items-center gap-1 hover:opacity-90 transition-opacity"
+                              title="Edit Product Details"
+                            >
+                              <EditPencil className="w-3 h-3 text-sky-400" />
+                              Edit
+                            </button>
+                            <button
+                              onClick={() => {
+                                requestAdminAuth({
+                                  title: 'Delete Product Catalog Entry',
+                                  description: `Product "${p.name}" (${p.sku})`,
+                                  warning: 'This product will be archived and hidden from sales checkouts.',
+                                  onConfirm: () => deleteProduct(p.id)
+                                });
+                              }}
+                              className="p-1 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded transition-colors cursor-pointer"
+                              title="Delete Product (Admin PIN Required)"
+                            >
+                              <Trash className="w-3.5 h-3.5" />
+                            </button>
+                          </div>
+                        ) : (p.unitPrice === null || p.unitPrice === 0) ? (
+                          <button
+                            onClick={() => {
+                              const val = window.prompt(`Enter initial catalog price for "${p.name}":`, '');
+                              if (val) {
+                                const num = parseFloat(val);
+                                if (!isNaN(num) && num > 0) {
+                                  updateProduct({ ...p, unitPrice: num });
+                                } else {
+                                  alert('Please enter a valid price greater than 0.');
+                                }
+                              }
+                            }}
+                            className="px-2 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded text-[10px] font-bold shadow-2xs"
+                            title="Set initial catalog price as Sales Manager"
+                          >
+                            Set Price
+                          </button>
+                        ) : (
+                          <span className="text-[10px] text-slate-400 italic" title="Master price is set. Sales managers can only adjust price per transaction in POS.">Price Set</span>
+                        )}
+                      </td>
+                    </tr>
+                  );
+                })
+              )}
+            </tbody>
+          </table>
+        </div>
+      </div>
+
+      {/* Modal: Register New Product */}
+      {showAddModal && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+          <div className="bg-white border border-[#c5c6cd] rounded-lg shadow-2xl max-w-lg w-full p-5 space-y-4 max-h-[90vh] flex flex-col">
+            <div className="flex justify-between items-center pb-2.5 border-b border-slate-200 flex-shrink-0">
+              <h3 className="font-bold text-sm text-[#091426] flex items-center gap-2">
+                <Package className="w-4 h-4 text-sky-600" />
+                Register New Manufactured Product
+              </h3>
+              <button onClick={() => setShowAddModal(false)} className="text-slate-400 hover:text-slate-600 font-bold">
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleCreateProduct} className="space-y-3.5 text-xs flex-1 overflow-y-auto pr-1">
+              <div>
+                <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
+                  Product Name *
+                </label>
+                <input
+                  type="text"
+                  required
+                  placeholder="e.g. 20 Litre Heavy Duty Industrial Bucket with Lid"
+                  value={newName}
+                  onChange={(e) => setNewName(e.target.value)}
+                  className="w-full border border-[#c5c6cd] p-2 text-xs rounded font-semibold bg-white text-[#091426] focus:outline-none focus:border-[#091426]"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
+                    SKU Code *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. NP-BKT-020"
+                    value={newSku}
+                    onChange={(e) => setNewSku(e.target.value)}
+                    className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data uppercase rounded bg-white text-[#091426] focus:outline-none focus:border-[#091426]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
+                    Category
+                  </label>
+                  <select
+                    value={newCategory}
+                    onChange={(e) => setNewCategory(e.target.value)}
+                    className="w-full border border-[#c5c6cd] p-2 text-xs rounded bg-white font-bold text-[#091426] focus:outline-none focus:border-[#091426]"
+                  >
+                    <option value="General">General</option>
+                    <option value="CONTAINERS & BUCKETS">CONTAINERS & BUCKETS</option>
+                    <option value="JERRYCANS">JERRYCANS</option>
+                    <option value="INDUSTRIAL CRATES">INDUSTRIAL CRATES</option>
+                    <option value="HOUSEHOLD UTILITIES">HOUSEHOLD UTILITIES</option>
+                    <option value="WATER TANKS">WATER TANKS</option>
+                    <option value="OTHER">+ Add Custom Category...</option>
+                  </select>
+                </div>
+              </div>
+
+              {newCategory === 'OTHER' && (
+                <div>
+                  <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
+                    Custom Category Name *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    placeholder="e.g. AGRICULTURAL TRAYS"
+                    value={newCustomCategory}
+                    onChange={(e) => setNewCustomCategory(e.target.value)}
+                    className="w-full border border-[#c5c6cd] p-2 text-xs rounded bg-white text-[#091426] focus:outline-none focus:border-[#091426]"
+                  />
+                </div>
+              )}
+
+              <div>
+                <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
+                  Production / Cost Price (₦)
+                </label>
+                <input
+                  type="number"
+                  min="0"
+                  step="any"
+                  value={newCostPerUnit || ''}
+                  onChange={(e) => setNewCostPerUnit(e.target.value)}
+                  placeholder="0.00"
+                  className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-white text-[#091426] focus:outline-none focus:border-[#091426]"
+                />
+                <p className="text-[10px] text-slate-500 mt-1">Selling price is set dynamically during sales dispatch / invoice creation.</p>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
+                    Selling Unit
+                  </label>
+                  <select
+                    value={newUnit}
+                    onChange={(e) => setNewUnit(e.target.value)}
+                    className="w-full border border-[#c5c6cd] p-2 text-xs rounded bg-white font-bold text-[#091426]"
+                  >
+                    <option value="pcs">pcs (Pieces)</option>
+                    <option value="doz">doz (Dozen)</option>
+                    <option value="ctn">ctn (Carton)</option>
+                    <option value="bundle">bundle (Bundle)</option>
+                    <option value="set">set (Set)</option>
+                    <option value="unit">unit (Unit)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
+                    Initial Stock
+                  </label>
+                  <input
+                    type="number"
+                    value={newStockQuantity}
+                    onChange={(e) => setNewStockQuantity(parseFloat(e.target.value) || 0)}
+                    className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-white text-[#091426]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
+                    Reorder Threshold
+                  </label>
+                  <input
+                    type="number"
+                    value={newReorderPoint}
+                    onChange={(e) => setNewReorderPoint(parseFloat(e.target.value) || 0)}
+                    className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-white text-[#091426]"
+                  />
+                </div>
+              </div>
+
+
+
+              <div className="pt-3 border-t flex justify-end gap-2 flex-shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setShowAddModal(false)}
+                  className="px-4 py-2 border border-slate-300 text-slate-700 text-xs font-bold rounded hover:bg-slate-100"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-[#091426] text-white text-xs font-bold rounded hover:opacity-90 flex items-center gap-1.5"
+                >
+                  <FloppyDisk className="w-3.5 h-3.5 text-emerald-400" />
+                  Save Product
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+
+      {/* Modal: Edit Existing Product */}
+      {editingProduct && (
+        <div className="fixed inset-0 bg-black/60 backdrop-blur-xs flex items-center justify-center z-50 p-4">
+          <div className="bg-white border border-[#c5c6cd] rounded-lg shadow-2xl max-w-lg w-full p-5 space-y-4 max-h-[90vh] flex flex-col">
+            <div className="flex justify-between items-center pb-2.5 border-b border-slate-200 flex-shrink-0">
+              <h3 className="font-bold text-sm text-[#091426] flex items-center gap-2">
+                <EditPencil className="w-4 h-4 text-sky-600" />
+                Edit Product: {editingProduct.name}
+              </h3>
+              <button onClick={() => setEditingProduct(null)} className="text-slate-400 hover:text-slate-600 font-bold">
+                ✕
+              </button>
+            </div>
+
+            <form onSubmit={handleSaveEdit} className="space-y-3.5 text-xs flex-1 overflow-y-auto pr-1">
+              <div>
+                <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
+                  Product Name *
+                </label>
+                <input
+                  type="text"
+                  required
+                  value={editingProduct.name}
+                  onChange={(e) => setEditingProduct({ ...editingProduct, name: e.target.value })}
+                  className="w-full border border-[#c5c6cd] p-2 text-xs rounded font-semibold bg-white text-[#091426] focus:outline-none focus:border-[#091426]"
+                />
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
+                    SKU Code *
+                  </label>
+                  <input
+                    type="text"
+                    required
+                    value={editingProduct.sku}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, sku: e.target.value })}
+                    className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data uppercase rounded bg-white text-[#091426] focus:outline-none focus:border-[#091426]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
+                    Category
+                  </label>
+                  <input
+                    type="text"
+                    value={editingProduct.category ?? ''}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, category: e.target.value })}
+                    className="w-full border border-[#c5c6cd] p-2 text-xs rounded bg-white text-[#091426] focus:outline-none focus:border-[#091426]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-2 gap-3">
+                <div>
+                  <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
+                    Selling Price (₦) *
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    required
+                    placeholder="0.00"
+                    value={editingProduct.unitPrice === 0 ? '' : (editingProduct.unitPrice ?? '')}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, unitPrice: e.target.value })}
+                    className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data font-bold rounded bg-white text-[#091426] focus:outline-none focus:border-[#091426]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
+                    Cost Price (₦)
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="any"
+                    placeholder="0.00"
+                    value={editingProduct.costPerUnit === 0 ? '' : (editingProduct.costPerUnit ?? '')}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, costPerUnit: e.target.value })}
+                    className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-white text-[#091426] focus:outline-none focus:border-[#091426]"
+                  />
+                </div>
+              </div>
+
+              <div className="grid grid-cols-3 gap-3">
+                <div>
+                  <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
+                    Selling Unit
+                  </label>
+                  <select
+                    value={editingProduct.unit || 'pcs'}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, unit: e.target.value })}
+                    className="w-full border border-[#c5c6cd] p-2 text-xs rounded bg-white font-bold text-[#091426]"
+                  >
+                    <option value="pcs">pcs (Pieces)</option>
+                    <option value="doz">doz (Dozen)</option>
+                    <option value="ctn">ctn (Carton)</option>
+                    <option value="bundle">bundle (Bundle)</option>
+                    <option value="set">set (Set)</option>
+                    <option value="unit">unit (Unit)</option>
+                  </select>
+                </div>
+
+                <div>
+                  <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
+                    Current Stock
+                  </label>
+                  <input
+                    type="number"
+                    value={editingProduct.stockQuantity ?? 0}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, stockQuantity: parseFloat(e.target.value) || 0 })}
+                    className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-white text-[#091426]"
+                  />
+                </div>
+
+                <div>
+                  <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
+                    Reorder Threshold
+                  </label>
+                  <input
+                    type="number"
+                    value={editingProduct.reorderPoint ?? 10}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, reorderPoint: parseFloat(e.target.value) || 0 })}
+                    className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-white text-[#091426]"
+                  />
+                </div>
+              </div>
+
+
+
+              <div className="pt-3 border-t flex justify-end gap-2 flex-shrink-0">
+                <button
+                  type="button"
+                  onClick={() => setEditingProduct(null)}
+                  className="px-4 py-2 border border-slate-300 text-slate-700 text-xs font-bold rounded hover:bg-slate-100"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  className="px-4 py-2 bg-[#091426] text-white text-xs font-bold rounded hover:opacity-90 flex items-center gap-1.5"
+                >
+                  <FloppyDisk className="w-3.5 h-3.5 text-emerald-400" />
+                  Update Product
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {/* Master Price List Print Modal */}
+      <PrintPriceListModal
+        isOpen={showPrintModal}
+        onClose={() => setShowPrintModal(false)}
+      />
+    </div>
+  );
+};

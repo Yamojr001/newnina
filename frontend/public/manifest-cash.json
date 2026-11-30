@@ -1,0 +1,45 @@
+{
+  "id": "/cash/",
+  "name": "Nina Plast - Cash Operations",
+  "short_name": "Nina Cash",
+  "description": "Nina Plast Cash Counter Sales & Inventory System (CSH)",
+  "start_url": "/cash/",
+  "scope": "/cash/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#1c1306",
+  "theme_color": "#78350f",
+  "categories": ["business", "productivity"],
+  "icons": [
+    {
+      "src": "/icon-cash.svg",
+      "sizes": "any",
+      "type": "image/svg+xml",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-192.png",
+      "sizes": "192x192",
+      "type": "image/png",
+      "purpose": "maskable"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "any"
+    },
+    {
+      "src": "/icon-512.png",
+      "sizes": "512x512",
+      "type": "image/png",
+      "purpose": "maskable"
+    }
+  ]
+}

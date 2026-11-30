@@ -1,0 +1,36 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
+  <defs>
+    <linearGradient id="bgGradAdmin" x1="0%" y1="0%" x2="100%" y2="100%">
+      <stop offset="0%" stop-color="#0a0c16"/>
+      <stop offset="100%" stop-color="#1e1b4b"/>
+    </linearGradient>
+    <linearGradient id="indigoGlow" x1="0%" y1="0%" x2="100%" y2="0%">
+      <stop offset="0%" stop-color="#4f46e5"/>
+      <stop offset="100%" stop-color="#a5b4fc"/>
+    </linearGradient>
+  </defs>
+  <!-- Background Container -->
+  <rect width="512" height="512" rx="104" fill="url(#bgGradAdmin)"/>
+  <rect x="24" y="24" width="464" height="464" rx="84" fill="none" stroke="#4f46e5" stroke-width="8"/>
+  
+  <!-- Executive Oversight Shield Contour -->
+  <path d="M 256 68 L 388 128 V 246 C 388 334 256 398 256 398 C 256 398 124 334 124 246 V 128 Z" fill="#1e1b4b" fill-opacity="0.5" stroke="#4338ca" stroke-width="5" stroke-dasharray="14 8"/>
+
+  <!-- Network Consolidation Nodes (Official Blue + Cash Gold converging on Central Master) -->
+  <!-- Top Consolidated Node -->
+  <circle cx="256" cy="100" r="18" fill="#6366f1" stroke="#c7d2fe" stroke-width="4"/>
+  <!-- Left Node (Official Channel - Cyan/Blue) -->
+  <circle cx="152" cy="190" r="15" fill="#0284c7" stroke="#7dd3fc" stroke-width="3"/>
+  <!-- Right Node (Cash Channel - Amber/Gold) -->
+  <circle cx="360" cy="190" r="15" fill="#d97706" stroke="#fde047" stroke-width="3"/>
+  <!-- Interconnecting Network Vectors -->
+  <line x1="256" y1="118" x2="152" y2="190" stroke="#6366f1" stroke-width="3" stroke-linecap="round" opacity="0.7"/>
+  <line x1="256" y1="118" x2="360" y2="190" stroke="#6366f1" stroke-width="3" stroke-linecap="round" opacity="0.7"/>
+
+  <!-- Bold Nina Plast "N" Symbol -->
+  <path d="M166 364 V188 H218 L294 300 V188 H338 V364 H290 L210 248 V364 Z" fill="#ffffff"/>
+
+  <!-- Executive Control Plinth & Indigo Accent Line -->
+  <rect x="110" y="380" width="292" height="18" rx="4" fill="#312e81"/>
+  <path d="M 96 414 H 416" stroke="url(#indigoGlow)" stroke-width="12" stroke-linecap="round"/>
+</svg>
