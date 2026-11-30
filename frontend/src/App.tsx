@@ -11,6 +11,7 @@ import { PickupManifestView } from './components/Views/PickupManifestView';
 import { ProductionView } from './components/Views/ProductionView';
 import { InventoryView } from './components/Views/InventoryView';
 import { ProductsView } from './components/Views/ProductsView';
+import { PriceListView } from './components/Views/PriceListView';
 import { ExpensesView } from './components/Views/ExpensesView';
 import { ReportsView } from './components/Views/ReportsView';
 import { CustomersView } from './components/Views/CustomersView';
@@ -36,6 +37,7 @@ const TAB_PERMISSIONS: Record<ViewTab, Permission> = {
   production: 'view_production',
   inventory: 'view_inventory',
   products: 'view_products',
+  price_list: 'view_products',
   expenses: 'view_expenses',
   reports: 'view_reports',
   users: 'manage_users',
@@ -120,6 +122,7 @@ const MainAppContent: React.FC = () => {
                 {activeTab === 'production' && <ProductionView />}
                 {activeTab === 'inventory' && <InventoryView />}
                 {activeTab === 'products' && <ProductsView />}
+                {activeTab === 'price_list' && <PriceListView />}
                 {activeTab === 'expenses' && <ExpensesView />}
                 {activeTab === 'reports' && <ReportsView />}
                 {activeTab === 'users' && <UsersRBACView />}

@@ -60,6 +60,7 @@ export type ViewTab =
   | 'production' 
   | 'inventory' 
   | 'products' 
+  | 'price_list'
   | 'expenses' 
   | 'reports' 
   | 'users' 
@@ -1299,6 +1300,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
         const mappedBatches: ProductionBatch[] = apiProd.map((b: any) => ({
           id: String(b.id),
           batchNo: b.batch_no,
+          channel: (String(b.channel || 'OFFICIAL').toUpperCase() === 'CASH' ? 'CASH' : 'OFFICIAL'),
           time: b.time || '10:00',
           date: b.date || new Date().toISOString().split('T')[0],
           productId: String(b.product_id),

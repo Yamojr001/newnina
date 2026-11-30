@@ -396,6 +396,9 @@ export const ReportsView: React.FC = () => {
     const prodInPeriod = new Map<string, number>();
     for (const b of productionBatches) {
       if (b.isDeleted || (b.status as string) === 'CANCELLED') continue;
+      const batchChannel = String(b.channel || 'OFFICIAL').toUpperCase();
+      if (isOfficial && batchChannel !== 'OFFICIAL') continue;
+      if (isCash && batchChannel !== 'CASH') continue;
       const d = normalizeDate(b.date);
       if (d && (d < startDate || d > endDate)) continue;
       const qty = Number(b.quantityKg) || 0;
@@ -521,7 +524,7 @@ export const ReportsView: React.FC = () => {
       link.click();
       document.body.removeChild(link);
     } else if (activeReportSection === 'stock') {
-      const headers = ['SKU Code', 'Item Description', 'Category', 'Location', `Remaining Stock (${endDate})`, 'Sold in Period', 'Money Earned (NGN)', 'Stock Status'];
+      const headers = ['SKU Code', 'Item Description', 'Category', 'Location', `Remaining Stock (${endDate})`, 'Produced in Period', 'Sold in Period', 'Money Earned (NGN)', 'Stock Status'];
       
       const rows = filteredStockRows.map(r => [
         r.sku,
@@ -529,6 +532,7 @@ export const ReportsView: React.FC = () => {
         r.category,
         r.location,
         r.available,
+        r.produced,
         r.sold,
         r.moneyEarned.toFixed(2),
         r.status
@@ -1415,6 +1419,7 @@ export const ReportsView: React.FC = () => {
                     <th className="p-3 no-print">SKU Code</th>
                     <th className="p-3">Item Description</th>
                     <th className="p-3 text-right font-black text-slate-900">Remaining</th>
+                    <th className="p-3 text-right text-emerald-800">Produced</th>
                     <th className="p-3 text-right text-rose-800">
                       Sold
                     </th>
@@ -1427,12 +1432,12 @@ export const ReportsView: React.FC = () => {
                 <tbody className="divide-y divide-[#c5c6cd]/40 font-mono-data text-xs">
                   {filteredStockRows.length === 0 ? (
                     <tr>
-                      <td colSpan={6} className="print:hidden p-8 text-center text-slate-400 font-sans italic">
+                      <td colSpan={7} className="print:hidden p-8 text-center text-slate-400 font-sans italic">
                         {hideZeroMoneyEarned 
                           ? 'No products with sales revenue recorded in this period.' 
                           : 'No product inventory matches the selected criteria.'}
                       </td>
-                      <td colSpan={4} className="hidden print:table-cell p-8 text-center text-slate-400 font-sans italic">
+                      <td colSpan={5} className="hidden print:table-cell p-8 text-center text-slate-400 font-sans italic">
                         {hideZeroMoneyEarned 
                           ? 'No products with sales revenue recorded in this period.' 
                           : 'No product inventory matches the selected criteria.'}
@@ -1452,6 +1457,9 @@ export const ReportsView: React.FC = () => {
                           ) : (
                             <span className="text-[#091426]">{row.available.toLocaleString()}</span>
                           )}
+                        </td>
+                        <td className="p-3 text-right font-semibold text-emerald-800">
+                          +{row.produced.toLocaleString()}
                         </td>
                         <td className="p-3 text-right font-bold text-[#ba1a1a]">
                           {row.sold.toLocaleString()}
@@ -1482,11 +1490,14 @@ export const ReportsView: React.FC = () => {
                   <tr>
                     <td colSpan={1} className="hidden print:table-cell p-3 text-right font-sans uppercase">Total Stock Audit:</td>
                     <td colSpan={2} className="print:hidden p-3 text-right font-sans uppercase">Total Stock Audit:</td>
-                    <td className="p-3 text-right text-rose-800">
-                      -{totalStockSold.toLocaleString()}
-                    </td>
                     <td className="p-3 text-right font-black text-base text-[#091426]">
                       {totalStockAvailable.toLocaleString()}
+                    </td>
+                    <td className="p-3 text-right font-black text-base text-emerald-900">
+                      +{totalStockProduced.toLocaleString()}
+                    </td>
+                    <td className="p-3 text-right text-rose-800">
+                      -{totalStockSold.toLocaleString()}
                     </td>
                     <td className="p-3 text-right font-black text-base text-emerald-900">
                       ₦{totalStockMoneyEarned.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
