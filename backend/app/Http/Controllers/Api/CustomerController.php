@@ -267,6 +267,18 @@ class CustomerController extends Controller
         ]);
 
         $channel = $validated['channel'];
+        $activeChannel = $request->attributes->get('channel', 'official');
+        if ($activeChannel === 'merged') {
+            if (!$user || $user->role !== 'admin') {
+                return response()->json(['message' => 'Only administrators can alter a ledger from merged system mode.'], 403);
+            }
+        } elseif ($activeChannel !== $channel) {
+            return response()->json([
+                'message' => 'You can only alter the customer ledger for your active system.',
+                'channel' => $activeChannel,
+            ], 403);
+        }
+
         $newDebt = (float) $validated['new_opening_debt'];
         $reason = trim($validated['reason']);
 

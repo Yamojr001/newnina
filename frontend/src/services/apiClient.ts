@@ -194,6 +194,23 @@ class ApiClient {
     return this.request('/production');
   }
 
+  public async transferProduction(data: {
+    productId: number | string;
+    fromChannel: 'OFFICIAL' | 'CASH';
+    toChannel: 'OFFICIAL' | 'CASH';
+    quantity: number;
+  }) {
+    return this.request('/merged/production/transfer', {
+      method: 'POST',
+      body: JSON.stringify({
+        product_id: data.productId,
+        from_channel: data.fromChannel.toLowerCase(),
+        to_channel: data.toChannel.toLowerCase(),
+        quantity: data.quantity,
+      }),
+    });
+  }
+
   public async recordProductionBatch(data: {
     productId: number | string;
     quantityKg: number;

@@ -39,7 +39,8 @@ Route::middleware(['auth:sanctum'])->group(function () {
     Route::put('/settings', [SystemSettingsController::class, 'updateSettings']);
 
     // Customer Balance Alteration (with Admin lock enforcement)
-    Route::post('/customers/{id}/alter-balance', [CustomerController::class, 'alterBalance']);
+    Route::post('/customers/{id}/alter-balance', [CustomerController::class, 'alterBalance'])
+        ->middleware('channel');
 
     // Channel-Scoped Route Group
     // Applies channel scope based on URL prefix (/api/official/*, /api/cash/*, /api/merged/*)
@@ -99,6 +100,11 @@ Route::middleware(['auth:sanctum'])->group(function () {
 
     // 2. Default Dynamic Scoped Group (reads X-System-Scope header):
     Route::middleware('channel')->group($channelRoutes);
+
+    Route::prefix('merged')->middleware('channel:merged')->group(function () {
+        Route::post('/production/transfer', [ProductionController::class, 'transfer'])
+            ->middleware('role:admin|general_manager');
+    });
 
     // Administration & System Management
     Route::get('/audit-logs', [AuditLogController::class, 'index'])

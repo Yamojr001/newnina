@@ -65,7 +65,7 @@ export const UsersRBACView: React.FC = () => {
   const [newUserRoleTitle, setNewUserRoleTitle] = useState('Cashier');
   const [newVatMode, setNewVatMode] = useState<'VAT' | 'NON_VAT' | 'ALL'>('NON_VAT');
   const [newUserPermissions, setNewUserPermissions] = useState<Permission[]>([
-    'view_dashboard', 'view_sales', 'process_sales', 'view_customers', 'view_products', 'view_inventory', 'view_debts', 'record_customer_payment', 'manage_customer_debts', 'view_reports', 'export_reports'
+    'view_dashboard', 'view_sales', 'process_sales', 'view_customers', 'view_products', 'view_inventory', 'view_production', 'record_production', 'view_debts', 'record_customer_payment', 'manage_customer_debts', 'view_reports', 'export_reports'
   ]);
 
   const handleRoleChange = (role: Role) => {
@@ -93,16 +93,16 @@ export const UsersRBACView: React.FC = () => {
         break;
       case 'sales_cashier':
         setNewUserRoleTitle('Cashier');
-        setNewUserPermissions(['view_dashboard', 'view_sales', 'process_sales', 'view_products', 'view_inventory', 'view_reports', 'export_reports']);
+        setNewUserPermissions(['view_dashboard', 'view_sales', 'process_sales', 'view_products', 'view_inventory', 'view_production', 'record_production', 'view_reports', 'export_reports']);
         break;
       case 'inventory_manager':
         setNewUserRoleTitle('Inventory Overseer');
-        setNewUserPermissions(['view_dashboard', 'view_inventory', 'adjust_inventory', 'view_products', 'manage_products', 'view_production']);
+        setNewUserPermissions(['view_dashboard', 'view_inventory', 'adjust_inventory', 'view_products', 'manage_products', 'view_production', 'record_production']);
         setNewVatMode('ALL');
         break;
       case 'finance_manager':
         setNewUserRoleTitle('Finance & Accounts Manager');
-        setNewUserPermissions(['view_dashboard', 'view_sales', 'view_customers', 'view_debts', 'record_customer_payment', 'manage_customer_debts', 'view_expenses', 'record_expenses', 'view_reports', 'export_reports']);
+        setNewUserPermissions(['view_dashboard', 'view_sales', 'view_customers', 'view_debts', 'record_customer_payment', 'manage_customer_debts', 'view_expenses', 'record_expenses', 'view_production', 'record_production', 'view_reports', 'export_reports']);
         setNewVatMode('ALL');
         break;
     }
@@ -406,7 +406,8 @@ export const UsersRBACView: React.FC = () => {
 
           <div className="space-y-1.5 max-h-[420px] overflow-y-auto pr-1">
             {ALL_PERMISSIONS.map((perm) => {
-              const hasIt = currentUser.role === 'admin' || currentUser.permissions.includes(perm.id);
+              const isUniversalProductionPermission = perm.id === 'view_production' || perm.id === 'record_production';
+              const hasIt = currentUser.role === 'admin' || isUniversalProductionPermission || currentUser.permissions.includes(perm.id);
 
               return (
                 <div
@@ -531,7 +532,8 @@ export const UsersRBACView: React.FC = () => {
               </span>
               <div className="space-y-1.5 max-h-52 overflow-y-auto pr-1 text-xs">
                 {ALL_PERMISSIONS.map((perm) => {
-                  const isChecked = selectedUserForEdit.permissions.includes(perm.id);
+                  const isUniversalProductionPermission = perm.id === 'view_production' || perm.id === 'record_production';
+                  const isChecked = isUniversalProductionPermission || selectedUserForEdit.permissions.includes(perm.id);
 
                   return (
                     <label
@@ -543,6 +545,7 @@ export const UsersRBACView: React.FC = () => {
                         type="checkbox"
                         checked={isChecked}
                         onChange={() => handleTogglePermissionEdit(perm.id)}
+                        disabled={isUniversalProductionPermission}
                         className="w-4 h-4 text-[#091426] rounded focus:ring-0 border-slate-300 cursor-pointer"
                       />
                     </label>

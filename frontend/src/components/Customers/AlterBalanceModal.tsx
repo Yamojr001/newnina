@@ -35,15 +35,17 @@ export const AlterBalanceModal: React.FC<AlterBalanceModalProps> = ({ customer, 
   if (isOpen === false || !customer) return null;
 
   const isAdmin = currentUser.role === 'admin';
-  const isLocked = channel === 'official'
+  const canChooseChannel = systemScope === 'merged' && isAdmin;
+  const activeChannel = systemScope === 'cash' ? 'cash' : systemScope === 'official' ? 'official' : channel;
+  const isLocked = activeChannel === 'official'
     ? (systemSettings?.lock_official_balance_alteration ?? false)
     : (systemSettings?.lock_cash_balance_alteration ?? false);
 
-  const canEdit = !isLocked || isAdmin;
+  const canEdit = (!isLocked || isAdmin) && (systemScope !== 'merged' || isAdmin);
 
   const currentOfficialDebt = customer.official_opening_debt ?? customer.openingDebt ?? 0;
   const currentCashDebt = customer.cash_opening_debt ?? 0;
-  const targetCurrentDebt = channel === 'official' ? currentOfficialDebt : currentCashDebt;
+  const targetCurrentDebt = activeChannel === 'official' ? currentOfficialDebt : currentCashDebt;
 
   const parsedNewDebt = parseFloat(newOpeningDebt) || 0;
   const debtDifference = parsedNewDebt - targetCurrentDebt;
@@ -68,8 +70,8 @@ export const AlterBalanceModal: React.FC<AlterBalanceModalProps> = ({ customer, 
     setErrorMsg(null);
 
     try {
-      await alterCustomerBalance(customer.id, channel, parsedNewDebt, reason.trim());
-      setSuccessMsg(`Customer ${channel} balance altered successfully.`);
+      await alterCustomerBalance(customer.id, activeChannel, parsedNewDebt, reason.trim());
+      setSuccessMsg(`Customer ${activeChannel} balance altered successfully.`);
       setTimeout(() => {
         if (onSuccess) onSuccess();
         onClose();
@@ -103,7 +105,7 @@ export const AlterBalanceModal: React.FC<AlterBalanceModalProps> = ({ customer, 
         </div>
 
         {/* Channel Selection */}
-        <div className="space-y-1.5">
+        {canChooseChannel ? <div className="space-y-1.5">
           <label className="text-xs font-medium text-slate-700 block">
             Target System Channel
           </label>
@@ -138,7 +140,9 @@ export const AlterBalanceModal: React.FC<AlterBalanceModalProps> = ({ customer, 
               </span>
             </button>
           </div>
-        </div>
+        </div> : <div className="p-2.5 bg-slate-50 border border-slate-200 rounded text-xs text-slate-700">
+          Editing the <strong>{activeChannel === 'official' ? 'Official' : 'Cash'}</strong> customer ledger.
+        </div>}
 
         {/* Lock Status Alert */}
         {isLocked ? (
@@ -154,15 +158,15 @@ export const AlterBalanceModal: React.FC<AlterBalanceModalProps> = ({ customer, 
               </span>
               <p className="text-[11px] leading-relaxed mt-0.5">
                 {isAdmin
-                  ? `The ${channel} system is locked for general staff, but as Administrator you may proceed with authorized reconciliations.`
-                  : `Customer balance alterations for the ${channel} system are locked by the Administrator to prevent unauthorized changes.`}
+                  ? `The ${activeChannel} system is locked for general staff, but as Administrator you may proceed with authorized reconciliations.`
+                  : `Customer balance alterations for the ${activeChannel} system are locked by the Administrator to prevent unauthorized changes.`}
               </p>
             </div>
           </div>
         ) : (
           <div className="p-2.5 bg-slate-50 border border-slate-200 rounded text-xs text-slate-600 flex items-center gap-2">
             <Check className="w-4 h-4 text-emerald-600 shrink-0" />
-            <span>Balance alterations are currently <strong>unlocked</strong> for the {channel} system.</span>
+            <span>Balance alterations are currently <strong>unlocked</strong> for the {activeChannel} system.</span>
           </div>
         )}
 

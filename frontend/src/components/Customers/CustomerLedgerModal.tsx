@@ -10,7 +10,7 @@ interface CustomerLedgerModalProps {
 }
 
 export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ customer, onClose }) => {
-  const { getCustomerDebtBalance, getCustomerLedger, systemScope, systemSettings, sales, customerPayments } = useERP();
+  const { getCustomerDebtBalance, getCustomerLedger, systemScope, systemSettings, sales, customerPayments, currentUser } = useERP();
 
   const [activeTab, setActiveTab] = useState<'AUTO' | 'OFFICIAL' | 'CASH' | 'MERGED'>('AUTO');
   const [showAlterModal, setShowAlterModal] = useState<boolean>(false);
@@ -102,6 +102,7 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ custom
           <div className="flex items-center gap-2">
             <button
               onClick={() => setShowAlterModal(true)}
+              disabled={systemScope === 'merged' && currentUser.role !== 'admin'}
               className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold rounded flex items-center gap-1.5 border border-amber-200 transition-colors cursor-pointer"
               title="Alter Opening Balance or reconcile card"
             >

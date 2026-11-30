@@ -1,8 +1,8 @@
 {
   "id": "/official/",
-  "name": "Nina Plast - Official System",
-  "short_name": "Nina Official",
-  "description": "Nina Plast Official Manufacturing & Bank Sales System (INV)",
+  "name": "Nina Official System",
+  "short_name": "Nina Official System",
+  "description": "Nina Official System",
   "start_url": "/official/",
   "scope": "/official/",
   "display": "standalone",

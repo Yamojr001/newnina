@@ -65,11 +65,9 @@ class SyncController extends Controller
                     $payReq->setUserResolver(fn () => $user);
                     app(CustomerController::class)->recordPayment($payReq);
                 } elseif ($entityType === 'production_batch' && $action === 'create') {
-                    if (!$user->hasPermission('record_production')) {
-                        throw new \Illuminate\Auth\Access\AuthorizationException('Forbidden: Insufficient permissions to record production batches.');
-                    }
                     $pbReq = new Request($payload);
                     $pbReq->setUserResolver(fn () => $user);
+                    $pbReq->attributes->set('channel', $request->attributes->get('channel', 'official'));
                     app(ProductionController::class)->recordBatch($pbReq);
                 } elseif ($entityType === 'inventory_adjustment' && $action === 'create') {
                     if (!$user->hasPermission('adjust_inventory')) {

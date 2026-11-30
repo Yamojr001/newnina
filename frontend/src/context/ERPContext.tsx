@@ -181,6 +181,12 @@ interface ERPContextType {
     date?: string;
     channel?: 'OFFICIAL' | 'CASH';
   }) => void | Promise<void>;
+  transferProduction: (data: {
+    productId: string;
+    fromChannel: 'OFFICIAL' | 'CASH';
+    toChannel: 'OFFICIAL' | 'CASH';
+    quantity: number;
+  }) => Promise<void>;
 
   // Inventory Adjustment
   adjustStock: (productId: string, quantityChange: number, reason: string) => void;
@@ -1686,6 +1692,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
   // Permission Verification Helper
   const hasPermission = (permission: Permission): boolean => {
     if (!isAuthenticated || !currentUser.id) return false;
+    if (permission === 'view_production' || permission === 'record_production') return true;
     if (currentUser.role === 'admin') return true;
     if (currentUser.role === 'general_manager') {
       // General Manager CANNOT access user management, settings PIN, or system logs
@@ -3234,6 +3241,23 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     });
   };
 
+  const transferProduction = async (data: {
+    productId: string;
+    fromChannel: 'OFFICIAL' | 'CASH';
+    toChannel: 'OFFICIAL' | 'CASH';
+    quantity: number;
+  }) => {
+    if (systemScope !== 'merged') {
+      throw new Error('Production transfers are only available in merged admin mode.');
+    }
+    if (!isBackendConnected) {
+      throw new Error('Connect to the backend before transferring production.');
+    }
+
+    await apiClient.transferProduction(data);
+    await syncBackendData();
+  };
+
   const adjustStock = (productId: string, quantityChange: number, reason: string) => {
     const rawId = String(productId).replace(/^inv-/, '');
     const isOff = systemScope === 'official';
@@ -4241,6 +4265,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
         setSettlementStatus,
         processCurrentSale,
         recordBatch,
+        transferProduction,
         adjustStock,
         addProduct,
         updateProduct,
