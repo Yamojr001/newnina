@@ -1,4 +1,4 @@
-const configuredApiBaseUrl = (import.meta as any).env?.VITE_API_BASE_URL || 'http://localhost:8005/api';
+const configuredApiBaseUrl = (import.meta as any).env?.VITE_API_BASE_URL || 'http://172.26.70.70:8081/api';
 const API_BASE_URL = `${configuredApiBaseUrl.replace(/\/+$/, '').replace(/\/api$/i, '')}/api`;
 
 export interface ApiResponse<T = any> {
