@@ -52,7 +52,7 @@ class ProductionController extends Controller
         $targetChannel = $channel;
 
         return DB::transaction(function () use ($validated, $targetChannel, $user) {
-            $product = Product::lockForUpdate()->findOrFail($validated['product_id']);
+            $product = Product::lockForUpdate()->findOrFail($validated['product_id'])->canonicalProduct(true);
             $qty = (float) $validated['quantity'];
             $batchNo = 'BATCH-' . strtoupper($targetChannel[0]) . '-' . date('Ymd') . '-' . substr(uniqid(), -4);
 
@@ -106,7 +106,7 @@ class ProductionController extends Controller
         ]);
 
         return DB::transaction(function () use ($validated, $request) {
-            $product = Product::lockForUpdate()->findOrFail($validated['product_id']);
+            $product = Product::lockForUpdate()->findOrFail($validated['product_id'])->canonicalProduct(true);
             $fromChannel = $validated['from_channel'];
             $toChannel = $validated['to_channel'];
             $quantity = round((float) $validated['quantity'], 2);

@@ -22,6 +22,7 @@ class Product extends Model
         'cost_price',
         'is_cover',
         'parent_product_id',
+        'merged_into_product_id',
         'is_active',
     ];
 
@@ -34,6 +35,7 @@ class Product extends Model
         'cost_price' => 'decimal:2',
         'is_cover' => 'boolean',
         'is_active' => 'boolean',
+        'merged_into_product_id' => 'integer',
     ];
 
     protected $appends = ['total_stock'];
@@ -61,5 +63,27 @@ class Product extends Model
     public function coverProduct()
     {
         return $this->hasOne(self::class, 'parent_product_id');
+    }
+
+    public function canonicalProduct(bool $lockForUpdate = false): self
+    {
+        $product = $this;
+        $visited = [(string) $product->id => true];
+
+        while ($product->merged_into_product_id) {
+            $productId = (string) $product->merged_into_product_id;
+            if (isset($visited[$productId])) {
+                throw new \LogicException('A product merge cycle was detected.');
+            }
+
+            $query = self::query()->whereKey($productId);
+            if ($lockForUpdate) {
+                $query->lockForUpdate();
+            }
+            $product = $query->firstOrFail();
+            $visited[$productId] = true;
+        }
+
+        return $product;
     }
 }

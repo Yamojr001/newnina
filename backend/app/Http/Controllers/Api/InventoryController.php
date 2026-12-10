@@ -91,7 +91,7 @@ class InventoryController extends Controller
         ]);
 
         return DB::transaction(function () use ($validated, $channel, $user) {
-            $product = Product::lockForUpdate()->findOrFail($validated['product_id']);
+            $product = Product::lockForUpdate()->findOrFail($validated['product_id'])->canonicalProduct(true);
             $qty = (float) $validated['quantity'];
             $type = $validated['type'];
 

@@ -20,7 +20,7 @@ import {
 import { PrintPriceListModal } from '../Products/PrintPriceListModal';
 
 export const ProductsView: React.FC = () => {
-  const { products, addProduct, updateProduct, deleteProduct, setProductPrice, hasPermission, requestAdminAuth, systemScope, currentUser } = useERP();
+  const { products, addProduct, updateProduct, renameProduct, mergeProducts, deleteProduct, setProductPrice, hasPermission, requestAdminAuth, systemScope, currentUser } = useERP();
   const isAdmin = currentUser.role === 'admin';
   
   const isOfficial = systemScope === 'official';
@@ -59,6 +59,12 @@ export const ProductsView: React.FC = () => {
   const [showAddModal, setShowAddModal] = useState<boolean>(false);
   const [showPrintModal, setShowPrintModal] = useState<boolean>(false);
   const [editingProduct, setEditingProduct] = useState<(Omit<Product, 'costPerUnit' | 'unitPrice'> & { costPerUnit?: number | string; unitPrice?: number | string }) | null>(null);
+  const [mergeGroup, setMergeGroup] = useState<Product[] | null>(null);
+  const [mergeTargetId, setMergeTargetId] = useState('');
+  const [mergeDuplicateId, setMergeDuplicateId] = useState('');
+  const [mergeError, setMergeError] = useState('');
+  const [mergeSuccess, setMergeSuccess] = useState('');
+  const [isMerging, setIsMerging] = useState(false);
 
   // New Product Form State
   const [newSku, setNewSku] = useState('');
@@ -93,6 +99,17 @@ export const ProductsView: React.FC = () => {
       if (p.category) set.add(p.category);
     });
     return Array.from(set);
+  }, [products]);
+
+  const duplicateProductGroups = useMemo(() => {
+    const groups = new Map<string, Product[]>();
+    products.forEach(product => {
+      const normalizedName = product.name.trim().replace(/\s+/g, ' ').toLocaleLowerCase();
+      const group = groups.get(normalizedName) ?? [];
+      group.push(product);
+      groups.set(normalizedName, group);
+    });
+    return Array.from(groups.values()).filter(group => group.length > 1);
   }, [products]);
 
   // Analytics Metrics
@@ -135,6 +152,32 @@ export const ProductsView: React.FC = () => {
   const listedStockValuation = useMemo(() => {
     return filteredProducts.reduce((sum, p) => sum + getProductStockValuation(p), 0);
   }, [filteredProducts, isOfficial, isCash, isMerged]);
+
+  const handleMergeProducts = async (event: React.FormEvent) => {
+    event.preventDefault();
+    const target = mergeGroup?.find(product => String(product.id) === mergeTargetId);
+    const duplicate = mergeGroup?.find(product => String(product.id) === mergeDuplicateId);
+    if (!target || !duplicate || target.id === duplicate.id) {
+      setMergeError('Choose two different products from this duplicate group.');
+      return;
+    }
+
+    if (!window.confirm(`Merge "${duplicate.name}" (${duplicate.sku}) into "${target.name}" (${target.sku})? Their Official and Cash stock will be added to the selected product.`)) {
+      return;
+    }
+
+    setIsMerging(true);
+    setMergeError('');
+    try {
+      await mergeProducts(String(target.id), String(duplicate.id));
+      setMergeSuccess(`Merged ${duplicate.sku} into ${target.sku}. Stock and related history were moved.`);
+      setMergeGroup(null);
+    } catch (error) {
+      setMergeError(error instanceof Error ? error.message : 'Unable to merge these products.');
+    } finally {
+      setIsMerging(false);
+    }
+  };
 
   // Open Create Modal
   const handleOpenAddModal = () => {
@@ -322,6 +365,51 @@ export const ProductsView: React.FC = () => {
         </div>
       </div>
 
+      {mergeSuccess && (
+        <div className="flex items-center justify-between gap-3 rounded border border-emerald-300 bg-emerald-50 px-4 py-3 text-xs font-semibold text-emerald-900">
+          <span>{mergeSuccess}</span>
+          <button onClick={() => setMergeSuccess('')} className="font-bold hover:underline">Dismiss</button>
+        </div>
+      )}
+
+      <section className="rounded border border-amber-300 bg-amber-50 p-4">
+        <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h3 className="text-sm font-bold text-amber-950">Duplicate Product Names</h3>
+            <p className="mt-1 text-xs text-amber-900">Exact names are grouped after trimming/collapsing spaces and ignoring letter case. All roles can merge duplicates here.</p>
+          </div>
+          <span className="rounded bg-white px-2 py-1 text-xs font-bold text-amber-900">{duplicateProductGroups.length} duplicate groups</span>
+        </div>
+        {duplicateProductGroups.length === 0 ? (
+          <p className="rounded border border-amber-200 bg-white p-3 text-xs text-slate-600">No duplicate product names found.</p>
+        ) : (
+          <div className="space-y-2">
+            {duplicateProductGroups.map(group => (
+              <div key={group.map(product => product.id).join('-')} className="flex flex-col gap-2 rounded border border-amber-200 bg-white p-3 sm:flex-row sm:items-center sm:justify-between">
+                <div>
+                  <p className="text-xs font-bold text-slate-900">{group[0].name} <span className="font-normal text-slate-500">({group.length} products)</span></p>
+                  <p className="mt-1 text-[11px] text-slate-600">
+                    {group.map(product => `${product.sku} — Official ${Number(product.official_stock) || 0}, Cash ${Number(product.cash_stock) || 0}`).join(' | ')}
+                  </p>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setMergeGroup(group);
+                    setMergeTargetId(String(group[0].id));
+                    setMergeDuplicateId(String(group[1].id));
+                    setMergeError('');
+                  }}
+                  className="shrink-0 rounded bg-amber-800 px-3 py-2 text-xs font-bold text-white hover:bg-amber-900"
+                >
+                  Review & Merge
+                </button>
+              </div>
+            ))}
+          </div>
+        )}
+      </section>
+
       {/* Filter & Control Bar */}
       <div className="bg-white border border-[#c5c6cd] p-3.5 rounded shadow-2xs space-y-3">
         <div className="flex flex-col md:flex-row items-center justify-between gap-3">
@@ -387,17 +475,25 @@ export const ProductsView: React.FC = () => {
                 <th className="p-3 border-r border-[#c5c6cd]">Selling Unit</th>
                 {isMerged ? (
                   <>
-                    <th className="p-3 border-r border-[#c5c6cd] text-right text-blue-900">Price 1 (₦)</th>
-                    <th className="p-3 border-r border-[#c5c6cd] text-right text-emerald-800">Price 2 (₦)</th>
-                    <th className="p-3 border-r border-[#c5c6cd] text-right text-blue-900">Stock 1</th>
-                    <th className="p-3 border-r border-[#c5c6cd] text-right text-emerald-800">Stock 2</th>
+                    <th className="p-3 border-r border-[#c5c6cd] text-right text-blue-900">Official Price (₦)</th>
+                    <th className="p-3 border-r border-[#c5c6cd] text-right text-emerald-800">Cash Price (₦)</th>
+                    <th className="p-3 border-r border-[#c5c6cd] text-right text-blue-900">Official Stock</th>
+                    <th className="p-3 border-r border-[#c5c6cd] text-right text-emerald-800">Cash Stock</th>
                     <th className="p-3 border-r border-[#c5c6cd] text-right font-black">Total Stock</th>
                   </>
                 ) : (
                   <>
                     <th className="p-3 border-r border-[#c5c6cd] text-right">Unit Price (₦)</th>
                     <th className="p-3 border-r border-[#c5c6cd] text-right">Cost Price (₦)</th>
-                    <th className="p-3 border-r border-[#c5c6cd] text-right">Available Stock</th>
+                    {isAdmin ? (
+                      <>
+                        <th className="p-3 border-r border-[#c5c6cd] text-right text-blue-900">Official Stock</th>
+                        <th className="p-3 border-r border-[#c5c6cd] text-right text-emerald-800">Cash Stock</th>
+                        <th className="p-3 border-r border-[#c5c6cd] text-right font-black">Total Stock</th>
+                      </>
+                    ) : (
+                      <th className="p-3 border-r border-[#c5c6cd] text-right">Available Stock</th>
+                    )}
                   </>
                 )}
                 {isAdmin && <th className="p-3 border-r border-[#c5c6cd] text-right">Stock Value (Selling Price)</th>}
@@ -408,7 +504,7 @@ export const ProductsView: React.FC = () => {
             <tbody className="divide-y divide-[#c5c6cd]/50">
               {filteredProducts.length === 0 ? (
                 <tr>
-                  <td colSpan={(isMerged ? 10 : 8) + (isAdmin ? 1 : 0)} className="p-10 text-center text-slate-500 italic space-y-2">
+                  <td colSpan={(isMerged || isAdmin ? 10 : 8) + (isAdmin ? 1 : 0)} className="p-10 text-center text-slate-500 italic space-y-2">
                     <Package className="w-8 h-8 text-slate-300 mx-auto" />
                     <p className="font-bold">No product items found in catalog matching your filters.</p>
                     <p className="text-xs text-slate-400">Try clearing your search query or add a new product item.</p>
@@ -481,17 +577,31 @@ export const ProductsView: React.FC = () => {
                           <td className="p-3 border-r border-[#c5c6cd]/50 text-right font-mono-data font-bold text-slate-600 text-xs">
                             ₦{(p.costPerUnit || 0).toLocaleString('en-NG', { minimumFractionDigits: 2 })}
                           </td>
-                          <td className="p-3 border-r border-[#c5c6cd]/50 text-right font-mono-data">
-                            <span className={`px-2 py-0.5 rounded font-black text-xs inline-block ${
-                              isDeficit 
-                                ? 'bg-purple-100 text-purple-900 border border-purple-300' 
-                                : isLowStock 
-                                ? 'bg-amber-100 text-amber-900 border border-amber-300' 
-                                : 'bg-emerald-100 text-emerald-900 border border-emerald-300'
-                            }`}>
-                              {currentStockVal.toLocaleString()} {p.unit}
-                            </span>
-                          </td>
+                          {isAdmin ? (
+                            <>
+                              <td className="border-r border-[#c5c6cd]/50 p-3 text-right font-mono-data font-semibold text-blue-900">
+                                {(Number(p.official_stock ?? (isOfficial ? p.stockQuantity : 0)) || 0).toLocaleString()} {p.unit}
+                              </td>
+                              <td className="border-r border-[#c5c6cd]/50 p-3 text-right font-mono-data font-semibold text-emerald-800">
+                                {(Number(p.cash_stock ?? (isCash ? p.stockQuantity : 0)) || 0).toLocaleString()} {p.unit}
+                              </td>
+                              <td className="border-r border-[#c5c6cd]/50 p-3 text-right font-mono-data font-black text-slate-900">
+                                {((Number(p.official_stock ?? (isOfficial ? p.stockQuantity : 0)) || 0) + (Number(p.cash_stock ?? (isCash ? p.stockQuantity : 0)) || 0)).toLocaleString()} {p.unit}
+                              </td>
+                            </>
+                          ) : (
+                            <td className="p-3 border-r border-[#c5c6cd]/50 text-right font-mono-data">
+                              <span className={`px-2 py-0.5 rounded font-black text-xs inline-block ${
+                                isDeficit
+                                  ? 'bg-purple-100 text-purple-900 border border-purple-300'
+                                  : isLowStock
+                                  ? 'bg-amber-100 text-amber-900 border border-amber-300'
+                                  : 'bg-emerald-100 text-emerald-900 border border-emerald-300'
+                              }`}>
+                                {currentStockVal.toLocaleString()} {p.unit}
+                              </span>
+                            </td>
+                          )}
                         </>
                       )}
 
@@ -508,6 +618,23 @@ export const ProductsView: React.FC = () => {
 
                       {/* Actions */}
                       <td className="p-3 text-center">
+                        <button
+                          type="button"
+                          onClick={async () => {
+                            const value = window.prompt(`Edit product name for ${p.sku}:`, p.name);
+                            if (value === null || !value.trim() || value.trim() === p.name) return;
+                            try {
+                              const result = await renameProduct(p.id, value);
+                              alert(result === 'queued' ? 'Product name was updated locally and queued for backend sync.' : 'Product name updated successfully.');
+                            } catch (error) {
+                              alert(`Could not update product name: ${error instanceof Error ? error.message : error}`);
+                            }
+                          }}
+                          className="mb-1 rounded border border-sky-300 bg-sky-50 px-2 py-1 text-[10px] font-bold text-sky-900 hover:bg-sky-100"
+                          title="Edit product name"
+                        >
+                          Edit Name
+                        </button>
                         {hasPermission('manage_products') ? (
                           <div className="flex items-center justify-center gap-1.5">
                             <button
@@ -519,10 +646,10 @@ export const ProductsView: React.FC = () => {
                                 cash_stock: p.cash_stock ?? (systemScope === 'cash' ? p.stockQuantity : 0),
                               })}
                               className="px-2 py-1 bg-[#091426] text-white rounded text-[11px] font-bold flex items-center gap-1 hover:opacity-90 transition-opacity"
-                              title="Edit Product Details"
+                              title="Edit product details, including cover-parent settings"
                             >
                               <EditPencil className="w-3 h-3 text-sky-400" />
-                              Edit
+                              Edit / Cover
                             </button>
                             <button
                               onClick={() => {
@@ -571,7 +698,7 @@ export const ProductsView: React.FC = () => {
             {isAdmin && filteredProducts.length > 0 && (
               <tfoot className="border-t-2 border-slate-400 bg-slate-100 font-bold text-slate-900">
                 <tr>
-                  <td colSpan={isMerged ? 8 : 6} className="p-3 text-right uppercase tracking-wide">
+                  <td colSpan={isMerged || isAdmin ? 8 : 6} className="p-3 text-right uppercase tracking-wide">
                     Cumulative stock value (selling price)
                   </td>
                   <td className="p-3 text-right font-mono-data text-indigo-900">
@@ -812,7 +939,7 @@ export const ProductsView: React.FC = () => {
             <div className="flex justify-between items-center pb-2.5 border-b border-slate-200 flex-shrink-0">
               <h3 className="font-bold text-sm text-[#091426] flex items-center gap-2">
                 <EditPencil className="w-4 h-4 text-sky-600" />
-                Edit Product: {editingProduct.name}
+                Edit Product Details & Cover Link: {editingProduct.name}
               </h3>
               <button onClick={() => setEditingProduct(null)} className="text-slate-400 hover:text-slate-600 font-bold">
                 ✕
@@ -1019,6 +1146,60 @@ export const ProductsView: React.FC = () => {
                 >
                   <FloppyDisk className="w-3.5 h-3.5 text-emerald-400" />
                   Update Product
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {mergeGroup && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-lg space-y-4 rounded-lg border border-slate-200 bg-white p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Merge Duplicate Products</h3>
+                <p className="mt-1 text-xs text-slate-600">Choose which record to keep. Its SKU, prices, category, and cover settings remain unchanged.</p>
+              </div>
+              <button type="button" onClick={() => setMergeGroup(null)} className="font-bold text-slate-500 hover:text-slate-900" aria-label="Close merge dialog">×</button>
+            </div>
+            <form onSubmit={handleMergeProducts} className="space-y-3">
+              <label className="block text-xs font-bold text-slate-700">
+                Keep this product
+                <select
+                  required
+                  value={mergeTargetId}
+                  onChange={event => {
+                    setMergeTargetId(event.target.value);
+                    if (event.target.value === mergeDuplicateId) {
+                      setMergeDuplicateId(mergeGroup.find(product => String(product.id) !== event.target.value)?.id.toString() ?? '');
+                    }
+                  }}
+                  className="mt-1 w-full rounded border border-slate-300 bg-white p-2 text-xs"
+                >
+                  {mergeGroup.map(product => <option key={product.id} value={product.id}>{product.sku} — {product.name}</option>)}
+                </select>
+              </label>
+              <label className="block text-xs font-bold text-slate-700">
+                Merge this duplicate into it
+                <select
+                  required
+                  value={mergeDuplicateId}
+                  onChange={event => setMergeDuplicateId(event.target.value)}
+                  className="mt-1 w-full rounded border border-slate-300 bg-white p-2 text-xs"
+                >
+                  {mergeGroup.filter(product => String(product.id) !== mergeTargetId).map(product => (
+                    <option key={product.id} value={product.id}>{product.sku} — {product.name}</option>
+                  ))}
+                </select>
+              </label>
+              <p className="rounded border border-amber-200 bg-amber-50 p-3 text-[11px] leading-relaxed text-amber-950">
+                Official and Cash stock will be added to the kept product. Sales, production batches, and inventory history will be reassigned. The duplicate is archived, and future requests using its old ID will resolve to the kept product.
+              </p>
+              {mergeError && <p role="alert" className="rounded border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-800">{mergeError}</p>}
+              <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
+                <button type="button" onClick={() => setMergeGroup(null)} disabled={isMerging} className="rounded border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700 disabled:opacity-50">Cancel</button>
+                <button type="submit" disabled={isMerging || mergeTargetId === mergeDuplicateId} className="rounded bg-amber-800 px-3 py-2 text-xs font-bold text-white disabled:opacity-50">
+                  {isMerging ? 'Merging…' : 'Confirm Merge'}
                 </button>
               </div>
             </form>

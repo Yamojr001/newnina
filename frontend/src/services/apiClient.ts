@@ -114,8 +114,11 @@ class ApiClient {
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
+        const validationMessage = Object.values(errorData.errors || {})
+          .flat()
+          .find((message): message is string => typeof message === 'string');
         throw new ApiRequestError(
-          errorData.message || `HTTP error! status: ${response.status}`,
+          validationMessage || errorData.message || `HTTP error! status: ${response.status}`,
           response.status
         );
       }
@@ -194,6 +197,16 @@ class ApiClient {
 
   public async updateProductPrices(data: { updates: Array<{ product_id: number; price: number }> }) {
     return this.request('/products/bulk-prices', { method: 'POST', body: JSON.stringify(data) });
+  }
+
+  public async mergeProducts(targetProductId: number, duplicateProductId: number) {
+    return this.request('/products/merge', {
+      method: 'POST',
+      body: JSON.stringify({
+        target_product_id: targetProductId,
+        duplicate_product_id: duplicateProductId,
+      }),
+    });
   }
 
   public async deleteProduct(id: number | string) {

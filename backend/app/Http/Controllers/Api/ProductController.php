@@ -3,10 +3,15 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Models\AuditLog;
+use App\Models\InventoryRecord;
 use App\Models\Product;
+use App\Models\ProductionBatch;
+use App\Models\SaleItem;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
+use Illuminate\Support\Str;
 use Illuminate\Validation\Rule;
 use Illuminate\Validation\ValidationException;
 
@@ -46,7 +51,7 @@ class ProductController extends Controller
 
     public function show($id): JsonResponse
     {
-        $product = Product::findOrFail($id);
+        $product = Product::findOrFail($id)->canonicalProduct();
         return response()->json($product);
     }
 
@@ -106,7 +111,7 @@ class ProductController extends Controller
 
     public function update(Request $request, $id): JsonResponse
     {
-        $product = Product::findOrFail($id);
+        $product = Product::findOrFail($id)->canonicalProduct();
         $channel = $request->attributes->get('channel', 'official');
 
         $validated = $request->validate([
@@ -211,7 +216,7 @@ class ProductController extends Controller
 
         $updatedCount = DB::transaction(function () use ($validated) {
             foreach ($validated['updates'] as $update) {
-                $product = Product::query()->lockForUpdate()->findOrFail($update['product_id']);
+                $product = Product::query()->lockForUpdate()->findOrFail($update['product_id'])->canonicalProduct(true);
                 if ((float) $product->official_price <= 0 && (float) $product->cash_price <= 0) {
                     throw ValidationException::withMessages([
                         'updates' => "Product {$product->sku} has no selling price and cannot be increased.",
@@ -231,6 +236,105 @@ class ProductController extends Controller
         return response()->json([
             'message' => 'Selling prices updated successfully.',
             'updated_count' => $updatedCount,
+        ]);
+    }
+
+    public function mergeDuplicates(Request $request): JsonResponse
+    {
+        $validated = $request->validate([
+            'target_product_id' => 'required|integer|different:duplicate_product_id|exists:products,id',
+            'duplicate_product_id' => 'required|integer|exists:products,id',
+        ]);
+
+        $user = $request->user();
+        $channel = $request->attributes->get('channel', 'official');
+
+        $result = DB::transaction(function () use ($validated, $user, $request, $channel) {
+            $lockedProducts = Product::query()
+                ->whereIn('id', [$validated['target_product_id'], $validated['duplicate_product_id']])
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('id');
+            $target = $lockedProducts->get((int) $validated['target_product_id']);
+            $duplicate = $lockedProducts->get((int) $validated['duplicate_product_id']);
+
+            if (!$target || !$duplicate || !$target->is_active || !$duplicate->is_active) {
+                throw ValidationException::withMessages([
+                    'products' => 'Both products must be active catalog items.',
+                ]);
+            }
+
+            $normalizeName = fn (string $name): string => Str::lower(Str::squish($name));
+            if ($normalizeName($target->name) !== $normalizeName($duplicate->name)) {
+                throw ValidationException::withMessages([
+                    'duplicate_product_id' => 'Products can only be merged when their names match after trimming whitespace and ignoring case.',
+                ]);
+            }
+
+            if ((bool) $target->is_cover !== (bool) $duplicate->is_cover
+                || (int) ($target->parent_product_id ?? 0) !== (int) ($duplicate->parent_product_id ?? 0)) {
+                throw ValidationException::withMessages([
+                    'duplicate_product_id' => 'A cover product can only be merged with a product linked to the same parent. Update the cover links first.',
+                ]);
+            }
+
+            $targetCover = Product::query()
+                ->where('parent_product_id', $target->id)
+                ->lockForUpdate()
+                ->first();
+            $duplicateCover = Product::query()
+                ->where('parent_product_id', $duplicate->id)
+                ->lockForUpdate()
+                ->first();
+            if ($targetCover && $duplicateCover) {
+                throw ValidationException::withMessages([
+                    'duplicate_product_id' => 'Both products have separate linked covers. Merge or unlink one cover before merging these products.',
+                ]);
+            }
+
+            $moved = [
+                'sales_items' => SaleItem::where('product_id', $duplicate->id)->update(['product_id' => $target->id]),
+                'production_batches' => ProductionBatch::where('product_id', $duplicate->id)->update(['product_id' => $target->id]),
+                'inventory_records' => InventoryRecord::where('product_id', $duplicate->id)->update(['product_id' => $target->id]),
+            ];
+
+            if ($duplicateCover) {
+                $duplicateCover->update(['parent_product_id' => $target->id]);
+            }
+
+            $target->official_stock = round((float) $target->official_stock + (float) $duplicate->official_stock, 2);
+            $target->cash_stock = round((float) $target->cash_stock + (float) $duplicate->cash_stock, 2);
+            $target->save();
+
+            $duplicate->update([
+                'is_active' => false,
+                'merged_into_product_id' => $target->id,
+            ]);
+
+            AuditLog::create([
+                'channel' => $channel,
+                'user_id' => $user?->id,
+                'username' => $user?->name ?? 'System',
+                'action' => 'MERGE_PRODUCT',
+                'module' => 'PRODUCTS',
+                'description' => "Merged product {$duplicate->sku} ({$duplicate->name}) into {$target->sku} ({$target->name}). Official and Cash stock were combined; related history was reassigned.",
+                'ip_address' => $request->ip(),
+                'user_agent' => $request->userAgent(),
+            ]);
+
+            return [
+                'product' => $target->fresh(),
+                'duplicate_id' => $duplicate->id,
+                'moved' => $moved,
+            ];
+        });
+
+        return response()->json([
+            'message' => 'Duplicate product merged successfully.',
+            'product' => $result['product'],
+            'duplicate_id' => $result['duplicate_id'],
+            'moved' => $result['moved'],
         ]);
     }
 

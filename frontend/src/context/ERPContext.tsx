@@ -196,6 +196,8 @@ interface ERPContextType {
   // Product Management
   addProduct: (newProduct: Omit<Product, 'id'>) => Product;
   updateProduct: (product: Product) => Promise<'synced' | 'queued'>;
+  renameProduct: (productId: string, name: string) => Promise<'synced' | 'queued'>;
+  mergeProducts: (targetProductId: string, duplicateProductId: string) => Promise<void>;
   deleteProduct: (productId: string) => void;
 
   // Inventory Management
@@ -3769,6 +3771,81 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     return result;
   };
 
+  const mergeProducts = async (targetProductId: string, duplicateProductId: string): Promise<void> => {
+    await apiClient.mergeProducts(Number(targetProductId), Number(duplicateProductId));
+    await syncBackendData();
+  };
+
+  const renameProduct = async (productId: string, name: string): Promise<'synced' | 'queued'> => {
+    const trimmedName = name.trim();
+    if (!trimmedName) {
+      throw new Error('Product name cannot be empty.');
+    }
+
+    const originalProduct = products.find(product => product.id === productId);
+    if (!originalProduct) {
+      throw new Error('Product could not be found in the catalog.');
+    }
+
+    setProducts(previous => previous.map(product =>
+      product.id === productId ? { ...product, name: trimmedName } : product
+    ));
+
+    const pendingCreate = offlineQueue.find(item =>
+      item.entity_type === 'product' &&
+      item.action === 'create' &&
+      item.payload?.temp_id === productId
+    );
+    if (pendingCreate) {
+      updateOfflineMutationPayload(pendingCreate.client_mutation_id, {
+        ...pendingCreate.payload,
+        name: trimmedName,
+      });
+      logAuditEvent({
+        action: 'RENAME_PRODUCT',
+        category: 'PRODUCTS',
+        priority: 'MEDIUM',
+        details: `Renamed product SKU "${originalProduct.sku}" from "${originalProduct.name}" to "${trimmedName}" (pending product creation).`,
+      });
+      return 'queued';
+    }
+
+    const numericId = parseInt(productId.replace(/^p-/, ''), 10);
+    const targetId = Number.isNaN(numericId) ? productId : numericId;
+    try {
+      await apiClient.updateProduct(targetId, { name: trimmedName });
+      logAuditEvent({
+        action: 'RENAME_PRODUCT',
+        category: 'PRODUCTS',
+        priority: 'MEDIUM',
+        details: `Renamed product SKU "${originalProduct.sku}" from "${originalProduct.name}" to "${trimmedName}".`,
+      });
+      return 'synced';
+    } catch (error) {
+      const retryable = isRetryableApiFailure(error);
+      queueIfBackendUnavailable(error, {
+        client_mutation_id: generateUUID(),
+        entity_type: 'product',
+        action: 'update',
+        payload: { id: targetId, data: { name: trimmedName }, channel: systemScope },
+      });
+      if (!retryable) {
+        setProducts(previous => previous.map(product =>
+          product.id === productId ? originalProduct : product
+        ));
+        throw error;
+      }
+
+      logAuditEvent({
+        action: 'RENAME_PRODUCT',
+        category: 'PRODUCTS',
+        priority: 'MEDIUM',
+        details: `Renamed product SKU "${originalProduct.sku}" from "${originalProduct.name}" to "${trimmedName}" (pending backend sync).`,
+      });
+      return 'queued';
+    }
+  };
+
   const deleteProduct = (productId: string) => {
     if (!hasPermission('manage_products')) return;
     const target = products.find(p => p.id === productId);
@@ -4702,6 +4779,8 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
         adjustStock,
         addProduct,
         updateProduct,
+        renameProduct,
+        mergeProducts,
         deleteProduct,
         deleteInventoryRecord,
         deleteSale,

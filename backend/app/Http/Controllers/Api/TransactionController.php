@@ -155,7 +155,7 @@ class TransactionController extends Controller
 
             // 4. Deduct Stock & Record Items
             foreach ($validated['items'] as $itemData) {
-                $product = Product::lockForUpdate()->findOrFail($itemData['product_id']);
+                $product = Product::lockForUpdate()->findOrFail($itemData['product_id'])->canonicalProduct(true);
                 $qty = (float) $itemData['quantity'];
                 $unitPrice = (float) $itemData['unit_price'];
                 $subtotal = round($qty * $unitPrice, 2);
