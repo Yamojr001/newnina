@@ -20,7 +20,7 @@ import {
 import { PrintPriceListModal } from '../Products/PrintPriceListModal';
 
 export const ProductsView: React.FC = () => {
-  const { products, addProduct, updateProduct, renameProduct, mergeProducts, deleteProduct, setProductPrice, hasPermission, requestAdminAuth, systemScope, currentUser } = useERP();
+  const { products, addProduct, updateProduct, renameProduct, updateProductCover, mergeProducts, deleteProduct, setProductPrice, hasPermission, requestAdminAuth, systemScope, currentUser } = useERP();
   const isAdmin = currentUser.role === 'admin';
   
   const isOfficial = systemScope === 'official';
@@ -59,6 +59,11 @@ export const ProductsView: React.FC = () => {
   const [showAddModal, setShowAddModal] = useState<boolean>(false);
   const [showPrintModal, setShowPrintModal] = useState<boolean>(false);
   const [editingProduct, setEditingProduct] = useState<(Omit<Product, 'costPerUnit' | 'unitPrice'> & { costPerUnit?: number | string; unitPrice?: number | string }) | null>(null);
+  const [coverEditingProduct, setCoverEditingProduct] = useState<Product | null>(null);
+  const [coverEnabled, setCoverEnabled] = useState(false);
+  const [coverParentId, setCoverParentId] = useState('');
+  const [coverError, setCoverError] = useState('');
+  const [isSavingCover, setIsSavingCover] = useState(false);
   const [mergeGroup, setMergeGroup] = useState<Product[] | null>(null);
   const [mergeTargetId, setMergeTargetId] = useState('');
   const [mergeDuplicateId, setMergeDuplicateId] = useState('');
@@ -91,6 +96,16 @@ export const ProductsView: React.FC = () => {
       String(cover.id) !== String(editingProduct?.id)
     )
   ), [products, editingProduct?.id]);
+
+  const availableCoverSettingsParents = useMemo(() => products.filter(parent =>
+    !parent.is_cover &&
+    String(parent.id) !== String(coverEditingProduct?.id) &&
+    !products.some(cover =>
+      cover.is_cover &&
+      String(cover.parent_product_id) === String(parent.id) &&
+      String(cover.id) !== String(coverEditingProduct?.id)
+    )
+  ), [products, coverEditingProduct?.id]);
 
   // Unique Categories from products list
   const categoriesList = useMemo(() => {
@@ -176,6 +191,30 @@ export const ProductsView: React.FC = () => {
       setMergeError(error instanceof Error ? error.message : 'Unable to merge these products.');
     } finally {
       setIsMerging(false);
+    }
+  };
+
+  const handleSaveCoverSettings = async (event: React.FormEvent) => {
+    event.preventDefault();
+    if (!coverEditingProduct) return;
+    if (coverEnabled && !coverParentId) {
+      setCoverError('Select the parent product for this cover.');
+      return;
+    }
+
+    setIsSavingCover(true);
+    setCoverError('');
+    try {
+      await updateProductCover(
+        String(coverEditingProduct.id),
+        coverEnabled,
+        coverEnabled ? coverParentId : null
+      );
+      setCoverEditingProduct(null);
+    } catch (error) {
+      setCoverError(error instanceof Error ? error.message : 'Unable to update cover settings.');
+    } finally {
+      setIsSavingCover(false);
     }
   };
 
@@ -634,6 +673,19 @@ export const ProductsView: React.FC = () => {
                           title="Edit product name"
                         >
                           Edit Name
+                        </button>
+                        <button
+                          type="button"
+                          onClick={() => {
+                            setCoverEditingProduct(p);
+                            setCoverEnabled(Boolean(p.is_cover));
+                            setCoverParentId(String(p.parent_product_id ?? ''));
+                            setCoverError('');
+                          }}
+                          className="mb-1 ml-1 rounded border border-violet-300 bg-violet-50 px-2 py-1 text-[10px] font-bold text-violet-900 hover:bg-violet-100"
+                          title="Mark this product as a cover or change its parent"
+                        >
+                          {p.is_cover ? 'Edit Cover' : 'Mark as Cover'}
                         </button>
                         {hasPermission('manage_products') ? (
                           <div className="flex items-center justify-center gap-1.5">
@@ -1146,6 +1198,78 @@ export const ProductsView: React.FC = () => {
                 >
                   <FloppyDisk className="w-3.5 h-3.5 text-emerald-400" />
                   Update Product
+                </button>
+              </div>
+            </form>
+          </div>
+        </div>
+      )}
+      {coverEditingProduct && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
+          <div className="w-full max-w-lg space-y-4 rounded-lg border border-slate-200 bg-white p-5 shadow-2xl">
+            <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3">
+              <div>
+                <h3 className="text-sm font-bold text-slate-900">Cover Settings: {coverEditingProduct.name}</h3>
+                <p className="mt-1 text-xs text-slate-600">Available to all roles. This changes only the cover relationship, not product price or stock.</p>
+              </div>
+              <button
+                type="button"
+                onClick={() => setCoverEditingProduct(null)}
+                disabled={isSavingCover}
+                className="font-bold text-slate-500 hover:text-slate-900 disabled:opacity-50"
+                aria-label="Close cover settings"
+              >
+                ×
+              </button>
+            </div>
+            <form onSubmit={handleSaveCoverSettings} className="space-y-4">
+              <label className="flex items-start gap-2 rounded border border-sky-200 bg-sky-50 p-3 text-xs font-bold text-slate-800">
+                <input
+                  type="checkbox"
+                  checked={coverEnabled}
+                  onChange={event => {
+                    setCoverEnabled(event.target.checked);
+                    setCoverError('');
+                  }}
+                  className="mt-0.5"
+                />
+                <span>This product is a cover for another item</span>
+              </label>
+              {coverEnabled ? (
+                <label className="block text-xs font-bold text-slate-700">
+                  Parent product
+                  <select
+                    required
+                    value={coverParentId}
+                    onChange={event => setCoverParentId(event.target.value)}
+                    className="mt-1 w-full rounded border border-slate-300 bg-white p-2 text-xs"
+                  >
+                    <option value="">Select parent product</option>
+                    {availableCoverSettingsParents.map(parent => (
+                      <option key={parent.id} value={parent.id}>{parent.sku} — {parent.name}</option>
+                    ))}
+                  </select>
+                  <span className="mt-1 block font-normal text-slate-600">The cover keeps independent stock; selling one parent item deducts one cover.</span>
+                </label>
+              ) : (
+                <p className="rounded border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">This product will be unlinked from its parent and treated as an independent item.</p>
+              )}
+              {coverError && <p role="alert" className="rounded border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-800">{coverError}</p>}
+              <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
+                <button
+                  type="button"
+                  onClick={() => setCoverEditingProduct(null)}
+                  disabled={isSavingCover}
+                  className="rounded border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700 disabled:opacity-50"
+                >
+                  Cancel
+                </button>
+                <button
+                  type="submit"
+                  disabled={isSavingCover}
+                  className="rounded bg-violet-800 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
+                >
+                  {isSavingCover ? 'Saving…' : 'Save Cover Settings'}
                 </button>
               </div>
             </form>

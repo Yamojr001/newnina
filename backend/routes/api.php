@@ -55,6 +55,7 @@ Route::middleware(['auth:sanctum'])->group(function () {
         Route::get('/products/{id}', [ProductController::class, 'show']);
         Route::post('/products', [ProductController::class, 'store'])
             ->middleware('permission:manage_products');
+        Route::put('/products/{id}/cover', [ProductController::class, 'updateCoverSettings']);
         Route::put('/products/{id}', [ProductController::class, 'update']);
         Route::patch('/products/{id}', [ProductController::class, 'update']);
         Route::post('/products/bulk-prices', [ProductController::class, 'bulkUpdatePrices']);

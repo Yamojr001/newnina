@@ -197,6 +197,7 @@ interface ERPContextType {
   addProduct: (newProduct: Omit<Product, 'id'>) => Product;
   updateProduct: (product: Product) => Promise<'synced' | 'queued'>;
   renameProduct: (productId: string, name: string) => Promise<'synced' | 'queued'>;
+  updateProductCover: (productId: string, isCover: boolean, parentProductId: string | null) => Promise<void>;
   mergeProducts: (targetProductId: string, duplicateProductId: string) => Promise<void>;
   deleteProduct: (productId: string) => void;
 
@@ -3776,6 +3777,30 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     await syncBackendData();
   };
 
+  const updateProductCover = async (
+    productId: string,
+    isCover: boolean,
+    parentProductId: string | null
+  ): Promise<void> => {
+    const response = await apiClient.updateProductCover(
+      Number(productId),
+      isCover,
+      parentProductId ? Number(parentProductId) : null
+    );
+    const updatedProduct = response.product;
+    setProducts(previous => previous.map(product =>
+      product.id === String(updatedProduct.id)
+        ? {
+            ...product,
+            is_cover: Boolean(updatedProduct.is_cover),
+            parent_product_id: updatedProduct.parent_product_id
+              ? String(updatedProduct.parent_product_id)
+              : null,
+          }
+        : product
+    ));
+  };
+
   const renameProduct = async (productId: string, name: string): Promise<'synced' | 'queued'> => {
     const trimmedName = name.trim();
     if (!trimmedName) {
@@ -4780,6 +4805,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
         addProduct,
         updateProduct,
         renameProduct,
+        updateProductCover,
         mergeProducts,
         deleteProduct,
         deleteInventoryRecord,

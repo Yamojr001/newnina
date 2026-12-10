@@ -155,6 +155,56 @@ class ProductDuplicateMergeTest extends TestCase
         $this->assertSame('Updated Name', $product->fresh()->name);
     }
 
+    public function test_sales_role_can_set_change_and_remove_a_cover_relationship(): void
+    {
+        $user = $this->createCatalogUser();
+        $parent = $this->createProduct('COVER-PARENT-1', 'Parent One', 10, 10);
+        $otherParent = $this->createProduct('COVER-PARENT-2', 'Parent Two', 20, 20);
+        $cover = $this->createProduct('COVER-ITEM', 'Reusable Cover', 50, 60);
+        $url = "/api/official/products/{$cover->id}/cover";
+
+        $this->actingAs($user)->putJson($url, [
+            'is_cover' => true,
+            'parent_product_id' => $parent->id,
+        ])->assertOk()->assertJsonPath('product.is_cover', true)
+            ->assertJsonPath('product.parent_product_id', $parent->id);
+
+        $this->actingAs($user)->putJson($url, [
+            'is_cover' => true,
+            'parent_product_id' => $otherParent->id,
+        ])->assertOk()->assertJsonPath('product.parent_product_id', $otherParent->id);
+
+        $this->actingAs($user)->putJson($url, [
+            'is_cover' => false,
+            'parent_product_id' => null,
+        ])->assertOk()->assertJsonPath('product.is_cover', false)
+            ->assertJsonPath('product.parent_product_id', null);
+
+        $this->assertNull($cover->fresh()->parent_product_id);
+        $this->assertFalse($cover->fresh()->is_cover);
+        $this->assertSame(50.0, (float) $cover->fresh()->official_stock);
+        $this->assertSame(60.0, (float) $cover->fresh()->cash_stock);
+        $this->assertSame(3, AuditLog::where('action', 'UPDATE_PRODUCT_COVER')->count());
+    }
+
+    public function test_cover_relationship_cannot_use_a_parent_that_already_has_another_cover(): void
+    {
+        $user = $this->createCatalogUser();
+        $parent = $this->createProduct('COVER-UNIQUE-PARENT', 'Parent With Cover', 10, 10);
+        $existingCover = $this->createProduct('COVER-UNIQUE-1', 'Existing Cover', 2, 2);
+        $existingCover->update(['is_cover' => true, 'parent_product_id' => $parent->id]);
+        $newCover = $this->createProduct('COVER-UNIQUE-2', 'New Cover', 3, 3);
+
+        $this->actingAs($user)->putJson("/api/official/products/{$newCover->id}/cover", [
+            'is_cover' => true,
+            'parent_product_id' => $parent->id,
+        ])->assertUnprocessable()->assertJsonValidationErrors('parent_product_id');
+
+        $this->assertFalse($newCover->fresh()->is_cover);
+        $this->assertNull($newCover->fresh()->parent_product_id);
+        $this->assertSame(0, AuditLog::where('action', 'UPDATE_PRODUCT_COVER')->count());
+    }
+
     private function createCatalogUser(): User
     {
         return User::create([

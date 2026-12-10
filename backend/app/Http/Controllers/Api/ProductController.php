@@ -206,6 +206,85 @@ class ProductController extends Controller
         return response()->json($product->fresh());
     }
 
+    public function updateCoverSettings(Request $request, $id): JsonResponse
+    {
+        $validated = $request->validate([
+            'is_cover' => 'required|boolean',
+            'parent_product_id' => 'nullable|integer|exists:products,id',
+        ]);
+        $productId = Product::findOrFail($id)->canonicalProduct()->id;
+        $user = $request->user();
+        $channel = $request->attributes->get('channel', 'official');
+
+        $product = DB::transaction(function () use ($validated, $productId, $user, $request, $channel) {
+            $product = Product::query()->lockForUpdate()->findOrFail($productId);
+            if (!$product->is_active) {
+                throw ValidationException::withMessages([
+                    'product_id' => 'Only active products can be marked as covers.',
+                ]);
+            }
+
+            if ($validated['is_cover']) {
+                $parentId = $validated['parent_product_id'] ?? null;
+                $parent = $parentId
+                    ? Product::query()->lockForUpdate()->find($parentId)
+                    : null;
+                if (!$parent || $parent->id === $product->id || !$parent->is_active || $parent->is_cover) {
+                    throw ValidationException::withMessages([
+                        'parent_product_id' => 'Choose a different active product that is not already a cover.',
+                    ]);
+                }
+
+                if ($product->coverProduct()->exists()) {
+                    throw ValidationException::withMessages([
+                        'is_cover' => 'This product already has a linked cover and cannot itself be marked as a cover.',
+                    ]);
+                }
+
+                $otherCoverExists = Product::query()
+                    ->where('parent_product_id', $parent->id)
+                    ->where('id', '!=', $product->id)
+                    ->lockForUpdate()
+                    ->exists();
+                if ($otherCoverExists) {
+                    throw ValidationException::withMessages([
+                        'parent_product_id' => 'The selected parent already has a cover product linked to it.',
+                    ]);
+                }
+
+                $product->update([
+                    'is_cover' => true,
+                    'parent_product_id' => $parent->id,
+                ]);
+            } else {
+                $product->update([
+                    'is_cover' => false,
+                    'parent_product_id' => null,
+                ]);
+            }
+
+            AuditLog::create([
+                'channel' => $channel,
+                'user_id' => $user?->id,
+                'username' => $user?->name ?? 'System',
+                'action' => 'UPDATE_PRODUCT_COVER',
+                'module' => 'PRODUCTS',
+                'description' => $product->is_cover
+                    ? "Linked {$product->sku} ({$product->name}) as a cover for {$parent->sku} ({$parent->name})."
+                    : "Removed the cover relationship from {$product->sku} ({$product->name}).",
+                'ip_address' => $request->ip(),
+                'user_agent' => $request->userAgent(),
+            ]);
+
+            return $product->fresh();
+        });
+
+        return response()->json([
+            'message' => $product->is_cover ? 'Cover relationship saved.' : 'Cover relationship removed.',
+            'product' => $product,
+        ]);
+    }
+
     public function bulkUpdatePrices(Request $request): JsonResponse
     {
         $validated = $request->validate([

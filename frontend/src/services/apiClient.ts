@@ -195,6 +195,16 @@ class ApiClient {
     return this.request(`/products/${id}`, { method: 'PUT', body: JSON.stringify(data) });
   }
 
+  public async updateProductCover(id: number, isCover: boolean, parentProductId: number | null) {
+    return this.request(`/products/${id}/cover`, {
+      method: 'PUT',
+      body: JSON.stringify({
+        is_cover: isCover,
+        parent_product_id: parentProductId,
+      }),
+    });
+  }
+
   public async updateProductPrices(data: { updates: Array<{ product_id: number; price: number }> }) {
     return this.request('/products/bulk-prices', { method: 'POST', body: JSON.stringify(data) });
   }
