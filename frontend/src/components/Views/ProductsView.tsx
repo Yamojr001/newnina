@@ -62,6 +62,7 @@ export const ProductsView: React.FC = () => {
   const [coverEditingProduct, setCoverEditingProduct] = useState<Product | null>(null);
   const [coverEnabled, setCoverEnabled] = useState(false);
   const [coverParentId, setCoverParentId] = useState('');
+  const [coverParentSearch, setCoverParentSearch] = useState('');
   const [coverError, setCoverError] = useState('');
   const [isSavingCover, setIsSavingCover] = useState(false);
   const [mergeGroup, setMergeGroup] = useState<Product[] | null>(null);
@@ -106,6 +107,30 @@ export const ProductsView: React.FC = () => {
       String(cover.id) !== String(coverEditingProduct?.id)
     )
   ), [products, coverEditingProduct?.id]);
+
+  const filteredCoverSettingsParents = useMemo(() => {
+    const query = coverParentSearch.trim().toLocaleLowerCase();
+    const matches = availableCoverSettingsParents.filter(parent =>
+      !query ||
+      parent.name.toLocaleLowerCase().includes(query) ||
+      parent.sku.toLocaleLowerCase().includes(query)
+    );
+    const selected = availableCoverSettingsParents.find(parent =>
+      String(parent.id) === coverParentId
+    );
+    if (selected && !matches.some(parent => String(parent.id) === coverParentId)) {
+      return [selected, ...matches];
+    }
+    return matches;
+  }, [availableCoverSettingsParents, coverParentSearch, coverParentId]);
+
+  const coverParentSearchHasMatches = useMemo(() => {
+    const query = coverParentSearch.trim().toLocaleLowerCase();
+    return !query || availableCoverSettingsParents.some(parent =>
+      parent.name.toLocaleLowerCase().includes(query) ||
+      parent.sku.toLocaleLowerCase().includes(query)
+    );
+  }, [availableCoverSettingsParents, coverParentSearch]);
 
   // Unique Categories from products list
   const categoriesList = useMemo(() => {
@@ -680,6 +705,7 @@ export const ProductsView: React.FC = () => {
                             setCoverEditingProduct(p);
                             setCoverEnabled(Boolean(p.is_cover));
                             setCoverParentId(String(p.parent_product_id ?? ''));
+                            setCoverParentSearch('');
                             setCoverError('');
                           }}
                           className="mb-1 ml-1 rounded border border-violet-300 bg-violet-50 px-2 py-1 text-[10px] font-bold text-violet-900 hover:bg-violet-100"
@@ -1238,17 +1264,27 @@ export const ProductsView: React.FC = () => {
               {coverEnabled ? (
                 <label className="block text-xs font-bold text-slate-700">
                   Parent product
+                  <input
+                    type="search"
+                    value={coverParentSearch}
+                    onChange={event => setCoverParentSearch(event.target.value)}
+                    placeholder="Search parent by name or SKU"
+                    className="mt-1 w-full rounded border border-slate-300 bg-white p-2 text-xs font-normal"
+                  />
                   <select
                     required
                     value={coverParentId}
                     onChange={event => setCoverParentId(event.target.value)}
-                    className="mt-1 w-full rounded border border-slate-300 bg-white p-2 text-xs"
+                    className="mt-2 w-full rounded border border-slate-300 bg-white p-2 text-xs"
                   >
                     <option value="">Select parent product</option>
-                    {availableCoverSettingsParents.map(parent => (
+                    {filteredCoverSettingsParents.map(parent => (
                       <option key={parent.id} value={parent.id}>{parent.sku} — {parent.name}</option>
                     ))}
                   </select>
+                  {coverParentSearch.trim() && !coverParentSearchHasMatches && (
+                    <span className="mt-1 block font-normal text-slate-500">No other parent products match that search.</span>
+                  )}
                   <span className="mt-1 block font-normal text-slate-600">The cover keeps independent stock; selling one parent item deducts one cover.</span>
                 </label>
               ) : (
