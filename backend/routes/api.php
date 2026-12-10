@@ -12,6 +12,7 @@ use App\Http\Controllers\Api\DashboardController;
 use App\Http\Controllers\Api\AuditLogController;
 use App\Http\Controllers\Api\UserController;
 use App\Http\Controllers\Api\DatabaseBackupController;
+use App\Http\Controllers\Api\SyncController;
 use App\Http\Controllers\Api\SystemSettingsController;
 
 // Health check
@@ -80,6 +81,7 @@ Route::middleware(['auth:sanctum'])->group(function () {
         Route::get('/ledger-entries', [CustomerController::class, 'allLedgerEntries']);
         Route::get('/customer-payments', [CustomerController::class, 'allCustomerPayments']);
         Route::post('/customers/payment', [CustomerController::class, 'recordPayment']);
+        Route::post('/customers/add-debt', [CustomerController::class, 'addDebt']);
 
         // Transactions & POS
         Route::get('/transactions', [TransactionController::class, 'index']);
@@ -100,6 +102,9 @@ Route::middleware(['auth:sanctum'])->group(function () {
 
     // 2. Default Dynamic Scoped Group (reads X-System-Scope header):
     Route::middleware('channel')->group($channelRoutes);
+
+    Route::post('/sync/process', [SyncController::class, 'process'])
+        ->middleware('channel');
 
     Route::prefix('merged')->middleware('channel:merged')->group(function () {
         Route::post('/production/transfer', [ProductionController::class, 'transfer'])
@@ -130,5 +135,27 @@ Route::middleware(['auth:sanctum'])->group(function () {
     Route::get('/database-backups/{id}/download', [DatabaseBackupController::class, 'download'])
         ->middleware('role:admin');
     Route::delete('/database-backups/{id}', [DatabaseBackupController::class, 'destroy'])
+        ->middleware('role:admin');
+
+    // Backup dashboard endpoints used by the current frontend
+    Route::get('/backups', [DatabaseBackupController::class, 'index'])
+        ->middleware('role:admin');
+    Route::post('/backups/run', [DatabaseBackupController::class, 'store'])
+        ->middleware('role:admin');
+    Route::post('/backups/test-external', [DatabaseBackupController::class, 'testExternalDrive'])
+        ->middleware('role:admin');
+    Route::get('/backups/connected-drives', [DatabaseBackupController::class, 'connectedDrives'])
+        ->middleware('role:admin');
+    Route::get('/backups/browse-directories', [DatabaseBackupController::class, 'browseDirectories'])
+        ->middleware('role:admin');
+    Route::post('/backups/config', [DatabaseBackupController::class, 'updateConfig'])
+        ->middleware('role:admin');
+    Route::post('/backups/upload-restore', [DatabaseBackupController::class, 'uploadRestore'])
+        ->middleware('role:admin');
+    Route::post('/backups/{id}/restore', [DatabaseBackupController::class, 'restore'])
+        ->middleware('role:admin');
+    Route::get('/backups/{id}/download', [DatabaseBackupController::class, 'download'])
+        ->middleware('role:admin');
+    Route::delete('/backups/{id}', [DatabaseBackupController::class, 'destroy'])
         ->middleware('role:admin');
 });

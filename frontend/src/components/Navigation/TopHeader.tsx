@@ -15,6 +15,7 @@ import {
   Key
 } from 'iconoir-react';
 import { ChangePasswordModal } from '../Auth/ChangePasswordModal';
+import { OfflineQueueModal } from './OfflineQueueModal';
 
 export const TopHeader: React.FC = () => {
   const { 
@@ -28,7 +29,7 @@ export const TopHeader: React.FC = () => {
     logout, 
     isBackendConnected,
     offlineQueueCount,
-    flushOfflineQueue,
+    offlineSyncError,
     systemScope,
     setSystemScope
   } = useERP();
@@ -38,6 +39,7 @@ export const TopHeader: React.FC = () => {
   const [deferredPrompt, setDeferredPrompt] = useState<any>(null);
   const [isInstalled, setIsInstalled] = useState(false);
   const [isOnline, setIsOnline] = useState(navigator.onLine);
+  const [showOfflineQueue, setShowOfflineQueue] = useState(false);
 
   useEffect(() => {
     const handleOnline = () => setIsOnline(true);
@@ -169,28 +171,28 @@ export const TopHeader: React.FC = () => {
       {/* Right Controls & Status */}
       <div className="flex items-center gap-3">
         {/* Offline / Online Status Indicator */}
-        <div
+        <button
+          type="button"
           className={`flex items-center gap-1.5 px-2 py-0.5 rounded text-[11px] font-mono border ${
-            isOnline && isBackendConnected
+            offlineSyncError
+              ? 'bg-rose-50 text-rose-700 border-rose-200 cursor-pointer'
+              : isOnline && isBackendConnected
               ? (offlineQueueCount > 0 ? 'bg-sky-50 text-sky-700 border-sky-200 cursor-pointer' : 'bg-emerald-50 text-emerald-700 border-emerald-200')
               : 'bg-amber-50 text-amber-700 border-amber-200'
           }`}
-          onClick={() => {
-            if (isOnline && isBackendConnected && offlineQueueCount > 0) {
-              flushOfflineQueue();
-            }
-          }}
-          title={
-            isOnline && isBackendConnected
-              ? (offlineQueueCount > 0 ? `${offlineQueueCount} pending offline items (Click to sync now)` : 'Connected to Laravel API')
-              : `Operating in offline queue mode (${offlineQueueCount} queued)`
-          }
+          onClick={() => setShowOfflineQueue(true)}
+          title="View, edit, sync, or clear offline work"
         >
-          {isOnline && isBackendConnected ? (
+          {offlineSyncError ? (
+            <>
+              <WifiOff className="w-3.5 h-3.5 text-rose-600" />
+              <span>API error{offlineQueueCount > 0 ? ` (${offlineQueueCount} pending)` : ''}</span>
+            </>
+          ) : isOnline && isBackendConnected ? (
             <>
               <Wifi className={`w-3.5 h-3.5 ${offlineQueueCount > 0 ? 'text-sky-600 animate-pulse' : 'text-emerald-600'}`} />
               <span className="hidden sm:inline">
-                {offlineQueueCount > 0 ? `Syncing (${offlineQueueCount})` : 'Online'}
+                {offlineQueueCount > 0 ? `Pending (${offlineQueueCount})` : 'Online'}
               </span>
             </>
           ) : (
@@ -199,7 +201,7 @@ export const TopHeader: React.FC = () => {
               <span>Offline Queue{offlineQueueCount > 0 ? ` (${offlineQueueCount})` : ''}</span>
             </>
           )}
-        </div>
+        </button>
 
         {/* PWA Install Button */}
         {!isInstalled && (
@@ -296,6 +298,7 @@ export const TopHeader: React.FC = () => {
         isOpen={isPasswordModalOpen}
         onClose={() => setIsPasswordModalOpen(false)}
       />
+      {showOfflineQueue && <OfflineQueueModal onClose={() => setShowOfflineQueue(false)} />}
     </header>
   );
 };

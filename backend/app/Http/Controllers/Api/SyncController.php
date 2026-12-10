@@ -7,6 +7,7 @@ use App\Models\SyncQueue;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
 use Illuminate\Validation\ValidationException;
+use Illuminate\Http\JsonResponse;
 
 class SyncController extends Controller
 {
@@ -15,14 +16,40 @@ class SyncController extends Controller
         $request->validate([
             'mutations' => 'required|array|max:100',
             'mutations.*.client_mutation_id' => 'required|uuid',
-            'mutations.*.entity_type' => 'required|string|in:transaction,customer_payment,production_batch,inventory_adjustment,customer,add_debt,expense',
-            'mutations.*.action' => 'required|string|in:create',
+            'mutations.*.entity_type' => 'required|string|in:transaction,customer_payment,production_batch,inventory_adjustment,customer,product,add_debt,expense',
+            'mutations.*.action' => 'required|string|in:create,update,delete',
             'mutations.*.payload' => 'required|array',
         ]);
 
         $results = [];
         $idMap = [];
         $user = $request->user();
+        $channel = $request->attributes->get('channel', 'official');
+        $makeRequest = function (array $payload) use ($user, $channel): Request {
+            $internalRequest = new Request($payload);
+            $internalRequest->setUserResolver(fn () => $user);
+            $internalRequest->attributes->set('channel', $channel);
+            return $internalRequest;
+        };
+        $resolveId = function ($id) use (&$idMap) {
+            if (empty($id) || isset($idMap[$id])) {
+                return $idMap[$id] ?? $id;
+            }
+
+            if (is_string($id) && preg_match('/^(cust|p)-/', $id)) {
+                $parent = SyncQueue::where('status', 'PROCESSED')
+                    ->whereJsonContains('payload->temp_id', $id)
+                    ->first();
+                $parentResult = $parent?->result;
+                $resolvedId = is_array($parentResult) ? ($parentResult['id'] ?? null) : null;
+                if ($resolvedId) {
+                    $idMap[$id] = $resolvedId;
+                    return $resolvedId;
+                }
+            }
+
+            return $id;
+        };
 
         foreach ($request->mutations as $mutation) {
             $mutationId = $mutation['client_mutation_id'];
@@ -31,8 +58,15 @@ class SyncController extends Controller
             $payload = $mutation['payload'];
 
             // Check if already processed (Idempotency Guard)
-            $existing = SyncQueue::where('client_mutation_id', $mutationId)->first();
+            $existing = SyncQueue::where('client_mutation_id', $mutationId)
+                ->where('status', 'PROCESSED')
+                ->first();
             if ($existing) {
+                $existingPayload = $existing->payload ?? [];
+                $existingResult = $existing->result ?? [];
+                if (!empty($existingPayload['temp_id']) && !empty($existingResult['id'])) {
+                    $idMap[$existingPayload['temp_id']] = $existingResult['id'];
+                }
                 $results[] = [
                     'client_mutation_id' => $mutationId,
                     'status' => 'ALREADY_PROCESSED',
@@ -43,72 +77,95 @@ class SyncController extends Controller
 
             DB::beginTransaction();
             try {
+                $response = null;
+                $mutationResult = null;
                 // Enforce RBAC permissions on direct controller invocations
                 if ($entityType === 'transaction' && $action === 'create') {
                     if (!$user->hasPermission('process_sales')) {
                         throw new \Illuminate\Auth\Access\AuthorizationException('Forbidden: Insufficient permissions to process sales.');
                     }
-                    if (!empty($payload['customer_id']) && isset($idMap[$payload['customer_id']])) {
-                        $payload['customer_id'] = $idMap[$payload['customer_id']];
+                    $payload['customer_id'] = $resolveId($payload['customer_id'] ?? null);
+                    foreach ($payload['items'] ?? [] as &$item) {
+                        $item['product_id'] = $resolveId($item['product_id'] ?? null);
                     }
-                    $txReq = new Request($payload);
-                    $txReq->setUserResolver(fn () => $user);
-                    app(TransactionController::class)->processSale($txReq);
+                    unset($item);
+                    $response = app(TransactionController::class)->processSale($makeRequest($payload));
                 } elseif ($entityType === 'customer_payment' && $action === 'create') {
                     if (!$user->hasPermission('record_customer_payment')) {
                         throw new \Illuminate\Auth\Access\AuthorizationException('Forbidden: Insufficient permissions to record customer payments.');
                     }
-                    if (!empty($payload['customer_id']) && isset($idMap[$payload['customer_id']])) {
-                        $payload['customer_id'] = $idMap[$payload['customer_id']];
-                    }
-                    $payReq = new Request($payload);
-                    $payReq->setUserResolver(fn () => $user);
-                    app(CustomerController::class)->recordPayment($payReq);
+                    $payload['customer_id'] = $resolveId($payload['customer_id'] ?? null);
+                    $response = app(CustomerController::class)->recordPayment($makeRequest($payload));
                 } elseif ($entityType === 'production_batch' && $action === 'create') {
-                    $pbReq = new Request($payload);
-                    $pbReq->setUserResolver(fn () => $user);
-                    $pbReq->attributes->set('channel', $request->attributes->get('channel', 'official'));
-                    app(ProductionController::class)->recordBatch($pbReq);
+                    $payload['product_id'] = $resolveId($payload['product_id'] ?? null);
+                    $response = app(ProductionController::class)->recordBatch($makeRequest($payload));
                 } elseif ($entityType === 'inventory_adjustment' && $action === 'create') {
-                    if (!$user->hasPermission('adjust_inventory')) {
-                        throw new \Illuminate\Auth\Access\AuthorizationException('Forbidden: Insufficient permissions to adjust inventory.');
+                    $payload['product_id'] = $resolveId($payload['product_id'] ?? null);
+                    $response = app(InventoryController::class)->adjustStock($makeRequest($payload));
+                } elseif ($entityType === 'product' && $action === 'create') {
+                    if (!$user->hasPermission('manage_products')) {
+                        throw new \Illuminate\Auth\Access\AuthorizationException('Forbidden: Insufficient permissions to manage products.');
                     }
-                    $invReq = new Request($payload);
-                    $invReq->setUserResolver(fn () => $user);
-                    app(InventoryController::class)->adjustStock($invReq);
+                    $response = app(ProductController::class)->store($makeRequest($payload));
+                    $createdProduct = $response->getData();
+                    if ($createdProduct && isset($createdProduct->id)) {
+                        $mutationResult = ['id' => $createdProduct->id];
+                        $idMap[$mutationId] = $createdProduct->id;
+                        if (!empty($payload['temp_id'])) {
+                            $idMap[$payload['temp_id']] = $createdProduct->id;
+                        }
+                    }
+                } elseif ($entityType === 'product' && $action === 'update') {
+                    $response = app(ProductController::class)->update(
+                        $makeRequest($payload['data'] ?? []),
+                        $payload['id'] ?? ''
+                    );
+                } elseif ($entityType === 'product' && $action === 'delete') {
+                    $response = app(ProductController::class)->destroy(
+                        $makeRequest([]),
+                        $payload['id'] ?? ''
+                    );
                 } elseif ($entityType === 'customer' && $action === 'create') {
-                    if (!$user->hasPermission('manage_customers')) {
+                    if (!$user->hasPermission('manage_customers') && !$user->hasPermission('view_customers')) {
                         throw new \Illuminate\Auth\Access\AuthorizationException('Forbidden: Insufficient permissions to manage customers.');
                     }
-                    $custReq = new Request($payload);
-                    $custReq->setUserResolver(fn () => $user);
-                    $custRes = app(CustomerController::class)->store($custReq);
-                    $createdCust = $custRes->getData();
+                    $response = app(CustomerController::class)->store($makeRequest($payload));
+                    $createdCust = $response->getData();
                     if ($createdCust && isset($createdCust->id)) {
+                        $mutationResult = ['id' => $createdCust->id];
                         $idMap[$mutationId] = $createdCust->id;
                         if (!empty($payload['temp_id'])) {
                             $idMap[$payload['temp_id']] = $createdCust->id;
                         }
                     }
+                } elseif ($entityType === 'customer' && $action === 'update') {
+                    $response = app(CustomerController::class)->update(
+                        $makeRequest($payload['data'] ?? []),
+                        $payload['id'] ?? ''
+                    );
+                } elseif ($entityType === 'customer' && $action === 'delete') {
+                    $response = app(CustomerController::class)->destroy(
+                        $makeRequest([]),
+                        $payload['id'] ?? ''
+                    );
                 } elseif ($entityType === 'add_debt' && $action === 'create') {
-                    if (!$user->hasPermission('manage_customer_debts')) {
+                    if (!$user->hasPermission('manage_customer_debts') && !$user->hasPermission('manage_customers')) {
                         throw new \Illuminate\Auth\Access\AuthorizationException('Forbidden: Insufficient permissions to manage customer debts.');
                     }
-                    if (!empty($payload['customer_id']) && isset($idMap[$payload['customer_id']])) {
-                        $payload['customer_id'] = $idMap[$payload['customer_id']];
-                    }
-                    $debtReq = new Request($payload);
-                    $debtReq->setUserResolver(fn () => $user);
-                    app(CustomerController::class)->addDebt($debtReq);
+                    $payload['customer_id'] = $resolveId($payload['customer_id'] ?? null);
+                    $response = app(CustomerController::class)->addDebt($makeRequest($payload));
                 } elseif ($entityType === 'expense' && $action === 'create') {
                     if (!$user->hasPermission('record_expenses')) {
                         throw new \Illuminate\Auth\Access\AuthorizationException('Forbidden: Insufficient permissions to record expenses.');
                     }
-                    $expReq = new Request($payload);
-                    $expReq->setUserResolver(fn () => $user);
-                    app(ExpenseController::class)->store($expReq);
+                    $response = app(ExpenseController::class)->store($makeRequest($payload));
                 } else {
                     throw new \InvalidArgumentException("Unsupported mutation entity type [{$entityType}] or action [{$action}].");
+                }
+
+                if ($response instanceof JsonResponse && $response->getStatusCode() >= 400) {
+                    $responseData = $response->getData(true);
+                    throw new \RuntimeException($responseData['message'] ?? 'The backend rejected this queued change.');
                 }
 
                 SyncQueue::create([
@@ -116,6 +173,7 @@ class SyncController extends Controller
                     'entity_type' => $entityType,
                     'action' => $action,
                     'payload' => $payload,
+                    'result' => $mutationResult,
                     'status' => 'PROCESSED',
                     'processed_at' => now(),
                 ]);
@@ -133,7 +191,7 @@ class SyncController extends Controller
                     ? $e->errors()
                     : $e->getMessage();
 
-                SyncQueue::create([
+                SyncQueue::updateOrCreate(['client_mutation_id' => $mutationId], [
                     'client_mutation_id' => $mutationId,
                     'entity_type' => $entityType,
                     'action' => $action,

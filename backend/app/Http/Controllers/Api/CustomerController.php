@@ -84,6 +84,8 @@ class CustomerController extends Controller
             'phone' => 'nullable|string|max:50',
             'company' => 'nullable|string|max:255',
             'address' => 'nullable|string',
+            'official_opening_debt' => 'nullable|numeric',
+            'cash_opening_debt' => 'nullable|numeric',
             'status' => 'nullable|string|in:ACTIVE,SUSPENDED,ARCHIVED',
         ]);
 
@@ -178,6 +180,42 @@ class CustomerController extends Controller
 
         $payments = $query->orderBy('date', 'desc')->orderBy('time', 'desc')->get();
         return response()->json($payments);
+    }
+
+    public function addDebt(Request $request): JsonResponse
+    {
+        $channel = $request->attributes->get('channel', 'official');
+        if (!in_array($channel, ['official', 'cash'], true)) {
+            return response()->json(['message' => 'Debt entries must be recorded in an official or cash system.'], 422);
+        }
+
+        $user = $request->user();
+        $validated = $request->validate([
+            'customer_id' => 'required|exists:customers,id',
+            'amount' => 'required|numeric|gt:0',
+            'date' => 'required|date',
+            'notes' => 'nullable|string',
+        ]);
+        $customer = Customer::findOrFail($validated['customer_id']);
+
+        $entry = CustomerLedgerEntry::create([
+            'channel' => $channel,
+            'customer_id' => $customer->id,
+            'customer_name' => $customer->name,
+            'date' => $validated['date'],
+            'time' => now()->toTimeString(),
+            'type' => 'PREVIOUS_DEBT',
+            'reference_no' => 'OB-' . strtoupper($channel[0]) . '-' . now()->format('YmdHis') . '-' . random_int(100, 999),
+            'description' => 'Manual debt balance recorded',
+            'debit' => $validated['amount'],
+            'credit' => 0,
+            'running_balance' => $validated['amount'],
+            'payment_method' => $channel === 'official' ? 'BANK' : 'CASH',
+            'recorded_by' => $user->name ?? 'Admin',
+            'notes' => $validated['notes'] ?? null,
+        ]);
+
+        return response()->json(['message' => 'Customer debt recorded successfully.', 'entry' => $entry], 201);
     }
 
     /**

@@ -20,7 +20,7 @@ import {
 import { PrintPriceListModal } from '../Products/PrintPriceListModal';
 
 export const ProductsView: React.FC = () => {
-  const { products, addProduct, updateProduct, deleteProduct, hasPermission, requestAdminAuth, systemScope } = useERP();
+  const { products, addProduct, updateProduct, deleteProduct, setProductPrice, hasPermission, requestAdminAuth, systemScope } = useERP();
   
   const isOfficial = systemScope === 'official';
   const isCash = systemScope === 'cash';
@@ -461,26 +461,28 @@ export const ProductsView: React.FC = () => {
                               <Trash className="w-3.5 h-3.5" />
                             </button>
                           </div>
-                        ) : (p.unitPrice === null || p.unitPrice === 0) ? (
+                        ) : (
                           <button
                             onClick={() => {
-                              const val = window.prompt(`Enter initial catalog price for "${p.name}":`, '');
-                              if (val) {
-                                const num = parseFloat(val);
-                                if (!isNaN(num) && num > 0) {
-                                  updateProduct({ ...p, unitPrice: num });
-                                } else {
-                                  alert('Please enter a valid price greater than 0.');
-                                }
+                              const val = window.prompt(
+                                `Set shared Official and Cash catalog price for "${p.name}":`,
+                                String(getProductPrice(p) ?? '')
+                              );
+                              if (val === null || val.trim() === '') return;
+                              const num = Number(val);
+                              if (Number.isFinite(num) && num >= 0) {
+                                setProductPrice(p.id, num).catch(error => {
+                                  alert(`Could not update product price: ${error instanceof Error ? error.message : error}`);
+                                });
+                              } else {
+                                alert('Please enter a valid price of zero or greater.');
                               }
                             }}
                             className="px-2 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded text-[10px] font-bold shadow-2xs"
-                            title="Set initial catalog price as Sales Manager"
+                            title="Edit the shared Official and Cash catalog price"
                           >
-                            Set Price
+                            {getProductPrice(p) === null || getProductPrice(p) === undefined || getProductPrice(p) === 0 ? 'Set Price' : 'Edit Price'}
                           </button>
-                        ) : (
-                          <span className="text-[10px] text-slate-400 italic" title="Master price is set. Sales managers can only adjust price per transaction in POS.">Price Set</span>
                         )}
                       </td>
                     </tr>
@@ -769,9 +771,10 @@ export const ProductsView: React.FC = () => {
                   <input
                     type="number"
                     value={editingProduct.stockQuantity ?? 0}
-                    onChange={(e) => setEditingProduct({ ...editingProduct, stockQuantity: parseFloat(e.target.value) || 0 })}
-                    className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-white text-[#091426]"
+                    readOnly
+                    className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-slate-100 text-slate-600"
                   />
+                  <p className="mt-1 text-[10px] text-slate-500">Use Stock Inventory → Adjust to change stock and record the movement.</p>
                 </div>
 
                 <div>

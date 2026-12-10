@@ -69,6 +69,7 @@ export const SalesPOSView: React.FC = () => {
   const [isCustomerDropdownOpen, setIsCustomerDropdownOpen] = useState<boolean>(false);
   const [vatNumber, setVatNumber] = useState<string>('');
   const [creditAmountPaid, setCreditAmountPaid] = useState<number>(0);
+  const [isProcessingSale, setIsProcessingSale] = useState(false);
 
   // Sale Editing & Admin Authorization States
   const [editingSale, setEditingSale] = useState<Transaction | null>(null);
@@ -276,7 +277,8 @@ export const SalesPOSView: React.FC = () => {
     )
     .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
 
-  const handleProcessSale = () => {
+  const handleProcessSale = async () => {
+    if (isProcessingSale) return;
     if (cartItems.length === 0) {
       alert('Your cart is empty. Add items to sale before processing.');
       return;
@@ -305,7 +307,12 @@ export const SalesPOSView: React.FC = () => {
     }
 
     const effectiveCustomerName = isNullClient ? 'NULL (Walk-in)' : selectedCustomerName;
-    processCurrentSale(effectiveCustomerName, vatNumber, isDebt ? creditAmountPaid : undefined);
+    setIsProcessingSale(true);
+    try {
+      await processCurrentSale(effectiveCustomerName, vatNumber, isDebt ? creditAmountPaid : undefined);
+    } finally {
+      setIsProcessingSale(false);
+    }
 
     // Reset selection after checkout
     setSelectedCustomerName('');
@@ -1011,10 +1018,11 @@ export const SalesPOSView: React.FC = () => {
             </button>
             <button
               onClick={handleProcessSale}
-              className="flex-[2] bg-[#091426] hover:bg-[#122442] text-white py-2.5 font-bold text-xs flex items-center justify-center gap-2 transition-colors rounded-md shadow-sm uppercase font-mono-data"
+              disabled={isProcessingSale}
+              className="flex-[2] bg-[#091426] hover:bg-[#122442] text-white py-2.5 font-bold text-xs flex items-center justify-center gap-2 transition-colors rounded-md shadow-sm uppercase font-mono-data disabled:cursor-wait disabled:opacity-70"
             >
               <Printer className="w-4 h-4 text-sky-400" />
-              Process Sale & Print Receipt [F2]
+              {isProcessingSale ? 'Syncing sale & assigning invoice number…' : 'Process Sale & Print Receipt [F2]'}
             </button>
           </div>
         </section>

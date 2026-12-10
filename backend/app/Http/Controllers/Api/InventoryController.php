@@ -33,11 +33,9 @@ class InventoryController extends Controller
             if ($channel === 'official') {
                 $arr['stock_qty'] = (float) $p->official_stock;
                 $arr['unit_price'] = (float) $p->official_price;
-                unset($arr['cash_price'], $arr['cash_stock']);
             } elseif ($channel === 'cash') {
                 $arr['stock_qty'] = (float) $p->cash_stock;
                 $arr['unit_price'] = (float) $p->cash_price;
-                unset($arr['official_price'], $arr['official_stock']);
             } else {
                 $arr['stock_qty'] = (float) ($p->official_stock + $p->cash_stock);
                 $arr['unit_price'] = (float) $p->official_price;

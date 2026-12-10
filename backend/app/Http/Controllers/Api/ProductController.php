@@ -28,11 +28,9 @@ class ProductController extends Controller
             if ($channel === 'official') {
                 $arr['unit_price'] = (float) $p->official_price;
                 $arr['stock_qty'] = (float) $p->official_stock;
-                unset($arr['cash_price'], $arr['cash_stock']);
             } elseif ($channel === 'cash') {
                 $arr['unit_price'] = (float) $p->cash_price;
                 $arr['stock_qty'] = (float) $p->cash_stock;
-                unset($arr['official_price'], $arr['official_stock']);
             } else {
                 $arr['unit_price'] = (float) $p->official_price;
                 $arr['stock_qty'] = (float) ($p->official_stock + $p->cash_stock);
@@ -64,14 +62,19 @@ class ProductController extends Controller
             'cash_stock' => 'nullable|numeric|gte:0',
         ]);
 
+        $channel = $request->attributes->get('channel', 'official');
+        $price = $channel === 'cash'
+            ? ($validated['cash_price'] ?? $validated['official_price'])
+            : ($validated['official_price'] ?? $validated['cash_price']);
+
         $product = Product::create([
             'sku' => $validated['sku'],
             'name' => $validated['name'],
             'category' => $validated['category'] ?? 'GENERAL',
             'unit' => $validated['unit'] ?? 'Pcs',
             'reorder_level' => $validated['reorder_level'] ?? 10,
-            'official_price' => $validated['official_price'],
-            'cash_price' => $validated['cash_price'] ?? $validated['official_price'],
+            'official_price' => $price,
+            'cash_price' => $price,
             'cost_price' => $validated['cost_price'] ?? 0,
             'official_stock' => $validated['official_stock'] ?? 0,
             'cash_stock' => $validated['cash_stock'] ?? 0,
@@ -84,6 +87,7 @@ class ProductController extends Controller
     public function update(Request $request, $id): JsonResponse
     {
         $product = Product::findOrFail($id);
+        $channel = $request->attributes->get('channel', 'official');
 
         $validated = $request->validate([
             'name' => 'required|string|max:255',
@@ -95,6 +99,14 @@ class ProductController extends Controller
             'cost_price' => 'nullable|numeric|gte:0',
             'is_active' => 'nullable|boolean',
         ]);
+
+        if (array_key_exists('official_price', $validated) || array_key_exists('cash_price', $validated)) {
+            $price = $channel === 'cash'
+                ? ($validated['cash_price'] ?? $validated['official_price'])
+                : ($validated['official_price'] ?? $validated['cash_price']);
+            $validated['official_price'] = $price;
+            $validated['cash_price'] = $price;
+        }
 
         $product->update($validated);
         return response()->json($product);

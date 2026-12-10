@@ -123,6 +123,14 @@ export const SettingsView: React.FC = () => {
   }, [nextBackupSchedule]);
 
   useEffect(() => {
+    setInvNumberInput(String(nextInvoiceNumber));
+  }, [nextInvoiceNumber]);
+
+  useEffect(() => {
+    setCashInvNumberInput(String(nextCashInvoiceNumber));
+  }, [nextCashInvoiceNumber]);
+
+  useEffect(() => {
     if (countdownSeconds <= 0) return;
     const timer = setInterval(() => {
       setCountdownSeconds(s => {
@@ -214,13 +222,13 @@ export const SettingsView: React.FC = () => {
       if (res && res.data) {
         setExternalDriveStatus(res.data);
         if (res.data.is_connected) {
-          setPathMessage(res.data.message || 'External Drive 1 is connected and writable!');
+          setPathMessage(res.data.message || 'Backup Disk 1 is connected and writable!');
         } else {
           setPathError(res.data.message || 'Drive 1 directory is not reachable.');
         }
       }
     } catch (err: any) {
-      setPathError(err.message || 'Error testing External Drive 1.');
+      setPathError(err.message || 'Error testing Backup Disk 1.');
     } finally {
       setIsTestingPath(false);
     }
@@ -239,13 +247,13 @@ export const SettingsView: React.FC = () => {
       if (res && res.data) {
         setExternalDrive2Status(res.data);
         if (res.data.is_connected) {
-          setPath2Message(res.data.message || 'External Drive 2 is connected and writable!');
+          setPath2Message(res.data.message || 'Backup Disk 2 is connected and writable!');
         } else {
           setPath2Error(res.data.message || 'Drive 2 directory is not reachable.');
         }
       }
     } catch (err: any) {
-      setPath2Error(err.message || 'Error testing External Drive 2.');
+      setPath2Error(err.message || 'Error testing Backup Disk 2.');
     } finally {
       setIsTestingPath2(false);
     }
@@ -268,11 +276,11 @@ export const SettingsView: React.FC = () => {
       if (res && res.data) {
         if (slot === 1) {
           setExternalDriveStatus(res.data);
-          if (res.data.is_connected) setPathMessage(res.data.message || 'External Drive 1 is connected and writable!');
+          if (res.data.is_connected) setPathMessage(res.data.message || 'Backup Disk 1 is connected and writable!');
           else setPathError(res.data.message || 'Drive 1 directory is not reachable.');
         } else {
           setExternalDrive2Status(res.data);
-          if (res.data.is_connected) setPath2Message(res.data.message || 'External Drive 2 is connected and writable!');
+          if (res.data.is_connected) setPath2Message(res.data.message || 'Backup Disk 2 is connected and writable!');
           else setPath2Error(res.data.message || 'Drive 2 directory is not reachable.');
         }
       }
@@ -374,10 +382,10 @@ export const SettingsView: React.FC = () => {
           if (res.data.external_drive_1) setExternalDriveStatus(res.data.external_drive_1);
           if (res.data.external_drive_2) setExternalDrive2Status(res.data.external_drive_2);
           if (activeDriveSlot === 1) {
-            setPathMessage('External Backup Drive 1 path saved and verified!');
+            setPathMessage('Backup Disk 1 path saved and verified!');
             setTimeout(() => setPathMessage(''), 5000);
           } else {
-            setPath2Message('External Backup Drive 2 path saved and verified!');
+            setPath2Message('Backup Disk 2 path saved and verified!');
             setTimeout(() => setPath2Message(''), 5000);
           }
         }
@@ -406,7 +414,7 @@ export const SettingsView: React.FC = () => {
       if (res && res.data) {
         if (res.data.external_drive_1) setExternalDriveStatus(res.data.external_drive_1);
         if (res.data.external_drive_2) setExternalDrive2Status(res.data.external_drive_2);
-        setPathMessage('External drive configurations saved successfully!');
+        setPathMessage('Backup disk configurations saved successfully!');
         setTimeout(() => setPathMessage(''), 5000);
       }
     } catch (err: any) {
@@ -479,26 +487,34 @@ export const SettingsView: React.FC = () => {
   const [profileError, setProfileError] = useState<string>('');
   const [isSavingProfile, setIsSavingProfile] = useState<boolean>(false);
 
-  const handleSaveInvoiceNumber = () => {
+  const handleSaveInvoiceNumber = async () => {
     const parsed = parseInt(invNumberInput, 10);
     if (isNaN(parsed) || parsed <= 0) {
       alert('Please enter a valid positive integer for the starting VAT invoice number (e.g. 7563).');
       return;
     }
-    setNextInvoiceNumber(parsed);
-    setInvSavedMsg(`Next VAT invoice starting number saved as #${parsed}!`);
-    setTimeout(() => setInvSavedMsg(''), 4000);
+    try {
+      await setNextInvoiceNumber(parsed);
+      setInvSavedMsg(`Next official invoice number saved as INV-${parsed}.`);
+      setTimeout(() => setInvSavedMsg(''), 4000);
+    } catch (error) {
+      alert(`Could not save official invoice number: ${error instanceof Error ? error.message : error}`);
+    }
   };
 
-  const handleSaveCashInvoiceNumber = () => {
+  const handleSaveCashInvoiceNumber = async () => {
     const parsed = parseInt(cashInvNumberInput, 10);
     if (isNaN(parsed) || parsed <= 0) {
       alert('Please enter a valid positive integer for the starting Cash invoice number (e.g. 1001).');
       return;
     }
-    setNextCashInvoiceNumber(parsed);
-    setCashInvSavedMsg(`Next Cash invoice starting number saved as CSH-#${parsed}!`);
-    setTimeout(() => setCashInvSavedMsg(''), 4000);
+    try {
+      await setNextCashInvoiceNumber(parsed);
+      setCashInvSavedMsg(`Next cash invoice number saved as CSH-${parsed}.`);
+      setTimeout(() => setCashInvSavedMsg(''), 4000);
+    } catch (error) {
+      alert(`Could not save cash invoice number: ${error instanceof Error ? error.message : error}`);
+    }
   };
 
   const handleUpdateProfile = async (e: React.FormEvent) => {
@@ -1230,7 +1246,7 @@ export const SettingsView: React.FC = () => {
               </span>
             </div>
             <p className="text-xs text-[#45474c] mt-0.5">
-              Automated MySQL database snapshots with 3-tier redundancy (Local Internal Storage, External Backup Drive, Daily Archive)
+              Automated MySQL database snapshots with 3-tier redundancy (Local Internal Storage, Backup Disks, Daily Archive)
             </p>
           </div>
 
@@ -1333,7 +1349,7 @@ export const SettingsView: React.FC = () => {
             <div className="flex items-center justify-between">
               <span className="font-bold text-[#091426] flex items-center gap-1.5">
                 <HardDrive className={`w-4 h-4 ${externalDriveStatus?.is_connected ? 'text-emerald-700' : 'text-amber-700'}`} />
-                Target 2A: External USB 1
+                Target 2A: Backup Disk 1
               </span>
               <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
                 externalDriveStatus?.is_connected 
@@ -1361,7 +1377,7 @@ export const SettingsView: React.FC = () => {
             <div className="flex items-center justify-between">
               <span className="font-bold text-[#091426] flex items-center gap-1.5">
                 <HardDrive className={`w-4 h-4 ${externalDrive2Status?.is_connected ? 'text-emerald-700' : 'text-amber-700'}`} />
-                Target 2B: External USB 2
+                Target 2B: Backup Disk 2
               </span>
               <span className={`px-1.5 py-0.5 rounded text-[10px] font-bold border ${
                 externalDrive2Status?.is_connected 
@@ -1412,15 +1428,15 @@ export const SettingsView: React.FC = () => {
           </div>
         </div>
 
-        {/* Dual External Drive Configuration Bars */}
+        {/* Backup Disk Configuration */}
         <div className="bg-slate-50 border border-slate-200 p-4 rounded text-xs space-y-4">
           <div className="flex flex-col sm:flex-row justify-between items-start sm:items-center gap-2 border-b border-slate-200 pb-2">
             <div>
               <span className="font-bold text-[#091426] text-sm block">
-                Dual External Backup Drives Configuration (Private Server)
+                Server Backup Disk Destinations
               </span>
               <p className="text-[11px] text-slate-500">
-                Plug in two independent external USB disks / SSDs for physical redundancy. Each 6-hour backup writes copies to both drives simultaneously.
+                Select two writable server disks (internal or external) for redundancy. Each 6-hour backup writes copies to both destinations.
               </p>
             </div>
             <button
@@ -1438,7 +1454,7 @@ export const SettingsView: React.FC = () => {
             <div className="flex items-center justify-between">
               <span className="font-bold text-slate-800 flex items-center gap-1.5">
                 <HardDrive className="w-3.5 h-3.5 text-sky-700" />
-                External Drive 1 (Primary External Drive)
+                Backup Disk 1 (Primary Destination)
               </span>
               <span className={`px-1.5 py-0.2 rounded text-[9px] font-bold ${
                 externalDriveStatus?.is_connected ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'
@@ -1493,7 +1509,7 @@ export const SettingsView: React.FC = () => {
             <div className="flex items-center justify-between">
               <span className="font-bold text-slate-800 flex items-center gap-1.5">
                 <HardDrive className="w-3.5 h-3.5 text-indigo-700" />
-                External Drive 2 (Secondary Redundant External Drive)
+                Backup Disk 2 (Secondary Destination)
               </span>
               <span className={`px-1.5 py-0.2 rounded text-[9px] font-bold ${
                 externalDrive2Status?.is_connected ? 'bg-emerald-100 text-emerald-800' : 'bg-slate-100 text-slate-600'
@@ -1763,7 +1779,7 @@ export const SettingsView: React.FC = () => {
         </div>
       </section>
 
-      {/* Server Storage & External Drive Explorer Modal */}
+      {/* Server Storage & Backup Disk Explorer Modal */}
       {showDrivePickerModal && (
         <div 
           className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-5 bg-slate-900/60 backdrop-blur-xs"
@@ -1778,13 +1794,13 @@ export const SettingsView: React.FC = () => {
               <div>
                 <h3 className="font-bold text-base text-[#091426] flex items-center gap-2">
                   <HardDrive className="w-5 h-5 text-sky-700" />
-                  Server Storage & External Drive Explorer
+                  Server Storage & Backup Disk Explorer
                   <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-sky-100 text-sky-800 border border-sky-300">
-                    Configuring External Drive {activeDriveSlot}
+                    Configuring Backup Disk {activeDriveSlot}
                   </span>
                 </h3>
                 <p className="text-xs text-slate-500 mt-0.5">
-                  Select a connected external drive or browse the server filesystem to configure External Drive {activeDriveSlot} destination.
+                  Select a server disk (internal or external) or browse the server filesystem to configure Backup Disk {activeDriveSlot}.
                 </p>
               </div>
               <button
@@ -1809,7 +1825,7 @@ export const SettingsView: React.FC = () => {
                 }`}
               >
                 <HardDrive className="w-4 h-4 text-sky-700" />
-                <span>Connected Disks & Removable USB</span>
+                <span>Available Server Disks</span>
                 <span className={`px-1.5 py-0.2 rounded-full text-[10px] font-bold ${
                   connectedDrives.length > 0 ? 'bg-sky-100 text-sky-800' : 'bg-slate-200 text-slate-600'
                 }`}>
@@ -1857,15 +1873,15 @@ export const SettingsView: React.FC = () => {
                   {isLoadingDrives ? (
                     <div className="p-8 text-center text-slate-500 text-xs">
                       <Refresh className="w-6 h-6 animate-spin mx-auto text-sky-600 mb-2" />
-                      Scanning server mount points and USB controllers...
+                      Scanning server disks and mounted storage...
                     </div>
                   ) : connectedDrives.length === 0 ? (
                     <div className="p-6 bg-slate-50 border border-slate-200 rounded-lg text-center space-y-3">
                       <HardDrive className="w-10 h-10 mx-auto text-slate-400 stroke-1" />
                       <div>
-                        <h4 className="font-bold text-sm text-slate-800">No External USB Disks Detected at Common Mounts</h4>
+                        <h4 className="font-bold text-sm text-slate-800">No Server Disks Detected</h4>
                         <p className="text-xs text-slate-500 max-w-md mx-auto mt-1">
-                          If you just plugged in a USB flash drive or external HDD, ensure it is mounted on the server (e.g. <code className="bg-slate-200 px-1 rounded font-mono">/media</code> or <code className="bg-slate-200 px-1 rounded font-mono">/mnt</code>) or browse filesystem directories directly.
+                          Check that the server account can access its disk volumes, or browse the server filesystem directly.
                         </p>
                       </div>
                       <div className="flex justify-center gap-2 pt-2">
@@ -2100,7 +2116,7 @@ export const SettingsView: React.FC = () => {
             {/* Modal Footer */}
             <div className="px-5 py-3 border-t border-slate-200 bg-slate-50 flex flex-col sm:flex-row items-center justify-between gap-3 text-xs">
               <div className="text-slate-600 min-w-0 w-full sm:w-auto truncate">
-                Target Slot: <strong className="text-slate-900">External Drive {activeDriveSlot}</strong> · Active Path: <code className="bg-white px-1.5 py-0.5 rounded border border-slate-300 font-mono text-[11px] text-slate-800">{manualPathInput || browserResult?.current_path || (activeDriveSlot === 1 ? externalPathInput : externalPath2Input) || 'None'}</code>
+                Target Slot: <strong className="text-slate-900">Backup Disk {activeDriveSlot}</strong> · Active Path: <code className="bg-white px-1.5 py-0.5 rounded border border-slate-300 font-mono text-[11px] text-slate-800">{manualPathInput || browserResult?.current_path || (activeDriveSlot === 1 ? externalPathInput : externalPath2Input) || 'None'}</code>
               </div>
               <div className="flex items-center gap-2 shrink-0 w-full sm:w-auto justify-end">
                 <button
@@ -2116,7 +2132,7 @@ export const SettingsView: React.FC = () => {
                   disabled={!(manualPathInput || browserResult?.current_path)}
                   className="px-4 py-1.5 bg-[#091426] hover:bg-slate-800 text-white font-bold rounded cursor-pointer disabled:opacity-40"
                 >
-                  Use for External Drive {activeDriveSlot}
+                  Use for Backup Disk {activeDriveSlot}
                 </button>
               </div>
             </div>

@@ -8,6 +8,8 @@ export interface SystemSettings {
   cash_balance_locked?: boolean;
   official_invoice_prefix: string;
   cash_invoice_prefix: string;
+  official_invoice_next_number?: number;
+  cash_invoice_next_number?: number;
   company_name?: string;
   company_address?: string;
   company_phone?: string;

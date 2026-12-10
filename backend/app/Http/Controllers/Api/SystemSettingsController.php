@@ -5,14 +5,18 @@ namespace App\Http\Controllers\Api;
 use App\Http\Controllers\Controller;
 use App\Models\SystemSetting;
 use App\Models\AuditLog;
+use App\Models\ChannelSequence;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Facades\DB;
 
 class SystemSettingsController extends Controller
 {
     public function getSettings(): JsonResponse
     {
         $settings = SystemSetting::getSettings();
+        $settings->setAttribute('official_invoice_next_number', ChannelSequence::nextNumber('official'));
+        $settings->setAttribute('cash_invoice_next_number', ChannelSequence::nextNumber('cash'));
         return response()->json(['settings' => $settings]);
     }
 
@@ -72,10 +76,31 @@ class SystemSettingsController extends Controller
             'company_phone' => 'nullable|string|max:50',
             'official_invoice_prefix' => 'nullable|string|max:20',
             'cash_invoice_prefix' => 'nullable|string|max:20',
+            'official_invoice_next_number' => 'nullable|integer|min:1',
+            'cash_invoice_next_number' => 'nullable|integer|min:1',
         ]);
 
         $settings = SystemSetting::getSettings();
-        $settings->update(array_filter($validated, fn($val) => !is_null($val)));
+        DB::transaction(function () use ($settings, $validated) {
+            $settings->update(array_filter([
+                'company_name' => $validated['company_name'] ?? null,
+                'company_address' => $validated['company_address'] ?? null,
+                'company_phone' => $validated['company_phone'] ?? null,
+                'official_invoice_prefix' => $validated['official_invoice_prefix'] ?? null,
+                'cash_invoice_prefix' => $validated['cash_invoice_prefix'] ?? null,
+            ], fn ($value) => !is_null($value)));
+
+            if (isset($validated['official_invoice_next_number'])) {
+                ChannelSequence::setNextNumber('official', (int) $validated['official_invoice_next_number']);
+            }
+
+            if (isset($validated['cash_invoice_next_number'])) {
+                ChannelSequence::setNextNumber('cash', (int) $validated['cash_invoice_next_number']);
+            }
+        });
+
+        $settings->setAttribute('official_invoice_next_number', ChannelSequence::nextNumber('official'));
+        $settings->setAttribute('cash_invoice_next_number', ChannelSequence::nextNumber('cash'));
 
         return response()->json([
             'message' => 'System settings updated successfully.',

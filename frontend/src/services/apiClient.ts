@@ -1,6 +1,21 @@
 const configuredApiBaseUrl = (import.meta as any).env?.VITE_API_BASE_URL || 'http://172.26.70.70:8081/api';
 const API_BASE_URL = `${configuredApiBaseUrl.replace(/\/+$/, '').replace(/\/api$/i, '')}/api`;
 
+export class ApiRequestError extends Error {
+  constructor(message: string, public readonly status: number) {
+    super(message);
+    this.name = 'ApiRequestError';
+  }
+}
+
+export const isRetryableApiFailure = (error: unknown): boolean => {
+  if (error instanceof ApiRequestError) {
+    return [408, 429, 502, 503, 504].includes(error.status);
+  }
+  return error instanceof TypeError ||
+    (error instanceof Error && error.name === 'AbortError');
+};
+
 export interface ApiResponse<T = any> {
   data: T;
   status: number;
@@ -79,10 +94,15 @@ class ApiClient {
       headers['Authorization'] = `Bearer ${this.token}`;
     }
 
+    const controller = new AbortController();
+    const timeoutId = options.signal
+      ? null
+      : setTimeout(() => controller.abort(), 15000);
     try {
       const response = await fetch(`${API_BASE_URL}${endpoint}`, {
         ...options,
         headers,
+        signal: options.signal || controller.signal,
       });
 
       if (response.status === 401) {
@@ -94,13 +114,18 @@ class ApiClient {
 
       if (!response.ok) {
         const errorData = await response.json().catch(() => ({}));
-        throw new Error(errorData.message || `HTTP error! status: ${response.status}`);
+        throw new ApiRequestError(
+          errorData.message || `HTTP error! status: ${response.status}`,
+          response.status
+        );
       }
 
       return await response.json();
     } catch (err: any) {
       console.warn(`[ApiClient] Network/API call failed for ${endpoint}:`, err.message);
       throw err;
+    } finally {
+      if (timeoutId !== null) clearTimeout(timeoutId);
     }
   }
 
@@ -223,7 +248,7 @@ class ApiClient {
       method: 'POST',
       body: JSON.stringify({
         product_id: data.productId,
-        quantity_kg: data.quantityKg,
+        quantity: data.quantityKg,
         cost_per_unit_naira: data.costPerUnitNaira,
         supervisor_name: data.supervisorName,
         remarks: data.remarks,
@@ -313,9 +338,14 @@ class ApiClient {
   }
 
   public async processSale(saleData: {
-    receiptNo?: string;
     customerId?: number | string;
     customerName?: string;
+    date: string;
+    time?: string;
+    subtotal: number;
+    discountAmount: number;
+    vatAmount: number;
+    payableAmount: number;
     paymentMethod?: 'CASH' | 'BANK' | 'CREDIT';
     paymentChannel?: 'CASH' | 'BANK';
     settlementStatus?: 'PAID' | 'DEBT';
@@ -331,9 +361,14 @@ class ApiClient {
     return this.request('/transactions', {
       method: 'POST',
       body: JSON.stringify({
-        receipt_no: saleData.receiptNo,
         customer_id: saleData.customerId,
         customer_name: saleData.customerName,
+        date: saleData.date,
+        time: saleData.time,
+        subtotal: saleData.subtotal,
+        discount_amount: saleData.discountAmount,
+        vat_amount: saleData.vatAmount,
+        payable_amount: saleData.payableAmount,
         payment_method: saleData.paymentMethod || saleData.paymentChannel || 'CASH',
         payment_channel: saleData.paymentChannel,
         settlement_status: saleData.settlementStatus,
@@ -342,7 +377,7 @@ class ApiClient {
         items: saleData.items.map(item => ({
           product_id: item.productId,
           unit_price: item.unitPrice,
-          qty: item.qty,
+          quantity: item.qty,
           discount_percent: item.discountPercent || 0,
         })),
       }),
@@ -371,6 +406,7 @@ class ApiClient {
     amount: number;
     paymentMethod: string;
     spentBy: string;
+    date: string;
   }) {
     return this.request('/expenses', {
       method: 'POST',
@@ -380,6 +416,7 @@ class ApiClient {
         amount: data.amount,
         payment_method: data.paymentMethod,
         spent_by: data.spentBy,
+        date: data.date,
       }),
     });
   }

@@ -312,8 +312,8 @@ export const InventoryView: React.FC = () => {
                     </span>
                   </td>
                   <td className="p-3 text-center">
-                    {hasPermission('adjust_inventory') ? (
-                      <div className="flex items-center justify-center gap-1.5">
+                    <div className="flex items-center justify-center gap-1.5">
+                        {systemScope !== 'merged' ? (
                         <button
                           onClick={() => {
                             setAdjustingItem(item);
@@ -325,6 +325,10 @@ export const InventoryView: React.FC = () => {
                           <RefreshDouble className="w-3 h-3" />
                           Adjust
                         </button>
+                        ) : (
+                          <span className="text-[10px] text-slate-400">Choose Official or Cash to adjust</span>
+                        )}
+                        {hasPermission('adjust_inventory') && (
                         <button
                           onClick={() => {
                             requestAdminAuth({
@@ -339,10 +343,8 @@ export const InventoryView: React.FC = () => {
                         >
                           <Trash className="w-3 h-3" />
                         </button>
-                      </div>
-                    ) : (
-                      <span className="text-[10px] text-slate-400 italic">Read-only</span>
-                    )}
+                        )}
+                    </div>
                   </td>
                 </tr>
               );

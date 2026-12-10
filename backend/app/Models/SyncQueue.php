@@ -14,12 +14,14 @@ class SyncQueue extends Model
         'entity_type',
         'action',
         'payload',
+        'result',
         'status',
         'processed_at',
     ];
 
     protected $casts = [
         'payload' => 'array',
+        'result' => 'array',
         'processed_at' => 'datetime',
     ];
 }

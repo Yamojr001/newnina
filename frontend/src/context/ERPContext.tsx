@@ -25,7 +25,7 @@ import {
   SystemScope,
   SystemSettings
 } from '../types';
-import { apiClient } from '../services/apiClient';
+import { apiClient, isRetryableApiFailure } from '../services/apiClient';
 import { detectDeviceInfo, getCachedClientIp, setCachedClientIp } from '../utils/deviceDetector';
 
 export const DEFAULT_CASHBACK_TIERS: CashbackTier[] = [
@@ -91,9 +91,9 @@ interface ERPContextType {
   updateUserProfile: (userId: string, data: { name?: string; username?: string; password?: string; role?: Role | 'sales_manager'; vatMode?: 'VAT' | 'NON_VAT' | 'ALL'; permissions?: Permission[] }) => Promise<void>;
   toggleUserStatus: (userId: string) => Promise<void> | void;
   nextInvoiceNumber: number;
-  setNextInvoiceNumber: (num: number) => void;
+  setNextInvoiceNumber: (num: number) => Promise<void>;
   nextCashInvoiceNumber: number;
-  setNextCashInvoiceNumber: (num: number) => void;
+  setNextCashInvoiceNumber: (num: number) => Promise<void>;
 
   // Navigation & Active View
   activeTab: ViewTab;
@@ -168,7 +168,7 @@ interface ERPContextType {
   setPaymentChannel: (channel: 'CASH' | 'BANK') => void;
   settlementStatus: 'PAID' | 'DEBT';
   setSettlementStatus: (status: 'PAID' | 'DEBT') => void;
-  processCurrentSale: (customerName?: string, vatNumber?: string, amountPaid?: number) => Transaction | null;
+  processCurrentSale: (customerName?: string, vatNumber?: string, amountPaid?: number) => Promise<Transaction | null>;
 
   // Production Recording Actions
   recordBatch: (data: {
@@ -270,7 +270,14 @@ interface ERPContextType {
   setSearchQuery: (q: string) => void;
   isBackendConnected: boolean;
   offlineQueueCount: number;
+  offlineQueue: OfflineMutation[];
+  isSyncingOfflineQueue: boolean;
+  offlineSyncError: string | null;
+  dismissOfflineSyncError: () => void;
   flushOfflineQueue: () => Promise<void>;
+  updateOfflineMutationPayload: (clientMutationId: string, payload: Record<string, any>) => string;
+  removeOfflineMutation: (clientMutationId: string) => void;
+  clearOfflineQueue: () => void;
 
   // System Audit Logs Subsystem
   auditLogs: AuditLogEntry[];
@@ -289,11 +296,13 @@ interface ERPContextType {
   adminResetUserPassword: (userId: string, newPassword: string) => Promise<{ success: boolean; message: string }>;
 }
 
-interface OfflineMutation {
+export interface OfflineMutation {
   client_mutation_id: string;
   entity_type: string;
   action: string;
   payload: any;
+  queued_at?: string;
+  last_error?: string;
 }
 
 const generateUUID = (): string => {
@@ -638,6 +647,16 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
           official_balance_locked: Boolean(s.lock_official_balance_alteration ?? s.official_balance_locked),
           cash_balance_locked: Boolean(s.lock_cash_balance_alteration ?? s.cash_balance_locked),
         });
+        const officialNextNumber = Number(s.official_invoice_next_number);
+        const cashNextNumber = Number(s.cash_invoice_next_number);
+        if (Number.isInteger(officialNextNumber) && officialNextNumber > 0) {
+          setNextInvoiceNumberState(officialNextNumber);
+          localStorage.setItem('nina_next_invoice_number', String(officialNextNumber));
+        }
+        if (Number.isInteger(cashNextNumber) && cashNextNumber > 0) {
+          setNextCashInvoiceNumberState(cashNextNumber);
+          localStorage.setItem('nina_next_cash_invoice_number', String(cashNextNumber));
+        }
       }
     } catch (e) {
       console.warn('[ERPContext] Failed to load system settings:', e);
@@ -861,10 +880,14 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       return [];
     }
   });
+  const [isSyncingOfflineQueue, setIsSyncingOfflineQueue] = useState(false);
+  const [offlineSyncError, setOfflineSyncError] = useState<string | null>(null);
+  const isSyncingOfflineQueueRef = useRef(false);
 
   const enqueueOfflineMutation = (mutation: OfflineMutation) => {
     setOfflineQueue(prev => {
-      const updated = [...prev, mutation];
+      const queuedMutation = { ...mutation, queued_at: mutation.queued_at || new Date().toISOString() };
+      const updated = [...prev, queuedMutation];
       try {
         localStorage.setItem('nina_offline_mutations', JSON.stringify(updated));
       } catch (e) {
@@ -874,42 +897,126 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     });
   };
 
-  const flushOfflineQueue = async () => {
-    const saved = localStorage.getItem('nina_offline_mutations');
-    if (!saved) return;
-    let queue: OfflineMutation[] = [];
-    try {
-      queue = JSON.parse(saved);
-    } catch {
+  const queueIfBackendUnavailable = (error: unknown, mutation: OfflineMutation) => {
+    const message = error instanceof Error ? error.message : 'The backend could not confirm this change.';
+    if (isRetryableApiFailure(error)) {
+      enqueueOfflineMutation({ ...mutation, last_error: message });
+      setOfflineSyncError('The backend could not be reached. This change is queued for retry.');
       return;
     }
-    if (!queue || queue.length === 0) return;
 
+    setOfflineSyncError(`The backend rejected this change: ${message}`);
+    console.error('[ERPContext] Change was not queued because the backend returned a non-retryable error:', error);
+  };
+
+  const updateOfflineMutationPayload = (clientMutationId: string, payload: Record<string, any>): string => {
+    const updatedId = generateUUID();
+    setOfflineQueue(prev => {
+      const updated = prev.map(item => item.client_mutation_id === clientMutationId
+        ? { ...item, client_mutation_id: updatedId, payload, last_error: undefined }
+        : item);
+      localStorage.setItem('nina_offline_mutations', JSON.stringify(updated));
+      return updated;
+    });
+    setOfflineSyncError(null);
+    return updatedId;
+  };
+
+  const removeOfflineMutation = (clientMutationId: string) => {
+    setOfflineQueue(prev => {
+      const updated = prev.filter(item => item.client_mutation_id !== clientMutationId);
+      localStorage.setItem('nina_offline_mutations', JSON.stringify(updated));
+      return updated;
+    });
+  };
+
+  const clearOfflineQueue = () => {
+    localStorage.removeItem('nina_offline_mutations');
+    setOfflineQueue([]);
+    setOfflineSyncError(null);
+  };
+
+  const flushOfflineQueue = async () => {
+    if (isSyncingOfflineQueueRef.current) return;
+    if (!apiClient.getToken()) {
+      setOfflineSyncError('Sign in online before syncing queued work.');
+      return;
+    }
+
+    let queue: OfflineMutation[];
     try {
-      const res = await apiClient.syncOfflineMutations(queue);
-      if (res && Array.isArray(res.results)) {
-        // Collect ONLY IDs that were explicitly confirmed by the backend API as PROCESSED or ALREADY_PROCESSED
-        const confirmedSyncedIds = new Set(
-          res.results
-            .filter((r: any) => r.status === 'PROCESSED' || r.status === 'ALREADY_PROCESSED')
-            .map((r: any) => r.client_mutation_id)
-        );
+      queue = JSON.parse(localStorage.getItem('nina_offline_mutations') || '[]');
+      if (!Array.isArray(queue)) throw new Error('Stored offline queue is not a list.');
+    } catch (err) {
+      const message = err instanceof Error ? err.message : 'Unable to read the offline queue.';
+      setOfflineSyncError(message);
+      return;
+    }
+    if (queue.length === 0) {
+      setOfflineQueue([]);
+      setOfflineSyncError(null);
+      return;
+    }
 
-        // NEVER delete offline mutations unless explicit confirmation was returned by the API
-        const remaining = queue.filter(item => !confirmedSyncedIds.has(item.client_mutation_id));
-
-        localStorage.setItem('nina_offline_mutations', JSON.stringify(remaining));
-        setOfflineQueue(remaining);
-
-        console.log(`[ERPContext] Offline queue synced: ${confirmedSyncedIds.size} confirmed by API, ${remaining.length} remaining in queue.`);
-
-        if (confirmedSyncedIds.size > 0) {
-          // If any mutations were confirmed processed by the API, refresh backend data to populate local state with real server IDs
-          await syncBackendData();
+    isSyncingOfflineQueueRef.current = true;
+    setIsSyncingOfflineQueue(true);
+    setOfflineSyncError(null);
+    try {
+      const results: Array<{ client_mutation_id: string; status: string; error?: unknown }> = [];
+      for (let index = 0; index < queue.length; index += 100) {
+        const res = await apiClient.syncOfflineMutations(queue.slice(index, index + 100));
+        if (!res || !Array.isArray(res.results)) {
+          throw new Error('The server returned an invalid sync response.');
         }
+        results.push(...res.results);
+      }
+
+      const resultById = new Map(results.map(result => [result.client_mutation_id, result]));
+      const confirmedSyncedIds = new Set(
+        results
+          .filter(result => result.status === 'PROCESSED' || result.status === 'ALREADY_PROCESSED')
+          .map(result => result.client_mutation_id)
+      );
+      const latestQueue: OfflineMutation[] = JSON.parse(localStorage.getItem('nina_offline_mutations') || '[]');
+      const remaining = latestQueue
+        .filter(item => !confirmedSyncedIds.has(item.client_mutation_id))
+        .map(item => {
+          const result = resultById.get(item.client_mutation_id);
+          if (!result) return item;
+          if (result.status === 'FAILED') {
+            return { ...item, last_error: typeof result.error === 'string' ? result.error : JSON.stringify(result.error) };
+          }
+          return item;
+        });
+
+      localStorage.setItem('nina_offline_mutations', JSON.stringify(remaining));
+      setOfflineQueue(remaining);
+      const failedCount = results.filter(result => result.status === 'FAILED').length;
+      setOfflineSyncError(failedCount > 0
+        ? `${failedCount} queued item${failedCount === 1 ? '' : 's'} failed to sync. Review the error details before retrying.`
+        : null);
+      console.log(`[ERPContext] Offline queue synced: ${confirmedSyncedIds.size} confirmed by API, ${remaining.length} remaining in queue.`);
+
+      if (confirmedSyncedIds.size > 0) {
+        await syncBackendData();
       }
     } catch (err) {
+      const message = err instanceof Error ? err.message : 'Offline queue sync failed.';
+      setOfflineSyncError(message);
+      try {
+        const latestQueue: OfflineMutation[] = JSON.parse(localStorage.getItem('nina_offline_mutations') || '[]');
+        if (Array.isArray(latestQueue)) {
+          const annotatedQueue = latestQueue.map(item => ({ ...item, last_error: message }));
+          localStorage.setItem('nina_offline_mutations', JSON.stringify(annotatedQueue));
+          setOfflineQueue(annotatedQueue);
+        }
+      } catch (storageError) {
+        console.warn('[ERPContext] Failed to save offline sync error details:', storageError);
+      }
       console.warn('[ERPContext] Flushing offline queue failed (offline data preserved safely):', err);
+    } finally {
+      isSyncingOfflineQueueRef.current = false;
+      setIsSyncingOfflineQueue(false);
     }
   };
 
@@ -964,10 +1071,15 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     return 7563;
   });
 
-  const setNextInvoiceNumber = (num: number) => {
+  const setNextInvoiceNumber = async (num: number): Promise<void> => {
     const safeNum = Math.max(1, Math.floor(num));
-    setNextInvoiceNumberState(safeNum);
-    localStorage.setItem('nina_next_invoice_number', String(safeNum));
+    const response = await apiClient.updateSystemSettings({ official_invoice_next_number: safeNum });
+    const confirmedNumber = Number(response.settings?.official_invoice_next_number);
+    if (!Number.isInteger(confirmedNumber) || confirmedNumber < 1) {
+      throw new Error('The server did not confirm the next official invoice number.');
+    }
+    setNextInvoiceNumberState(confirmedNumber);
+    localStorage.setItem('nina_next_invoice_number', String(confirmedNumber));
   };
 
   // Serial Auto-Increment Cash Invoice Number (default 1001, distinct sequence for Cash mode sales)
@@ -980,10 +1092,15 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     return 1001;
   });
 
-  const setNextCashInvoiceNumber = (num: number) => {
+  const setNextCashInvoiceNumber = async (num: number): Promise<void> => {
     const safeNum = Math.max(1, Math.floor(num));
-    setNextCashInvoiceNumberState(safeNum);
-    localStorage.setItem('nina_next_cash_invoice_number', String(safeNum));
+    const response = await apiClient.updateSystemSettings({ cash_invoice_next_number: safeNum });
+    const confirmedNumber = Number(response.settings?.cash_invoice_next_number);
+    if (!Number.isInteger(confirmedNumber) || confirmedNumber < 1) {
+      throw new Error('The server did not confirm the next cash invoice number.');
+    }
+    setNextCashInvoiceNumberState(confirmedNumber);
+    localStorage.setItem('nina_next_cash_invoice_number', String(confirmedNumber));
   };
 
   // POS Cart State
@@ -1299,7 +1416,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
         setCustomers(mappedCust.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })));
       }
 
-      refreshSystemSettings();
+      await refreshSystemSettings();
 
       const apiProd = await apiClient.getProductionBatches();
       if (Array.isArray(apiProd)) {
@@ -1352,28 +1469,11 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
 
       const apiTx = await apiClient.getTransactions();
       if (Array.isArray(apiTx)) {
-        let maxVatSerial = 0;
-        let maxCashSerial = 0;
-
         const mappedSales: Transaction[] = apiTx.map((t: any) => {
           const rawRecNo = t.receipt_no ? String(t.receipt_no) : String(t.id);
           // If recNo contains an old date/timestamp hash like -20261024-, discard it
           const cleanRecNo = (/-\d{8}-/i.test(rawRecNo)) ? String(t.id) : rawRecNo;
           const displayId = cleanRecNo;
-
-          if (typeof cleanRecNo === 'string') {
-            const cashMatch = cleanRecNo.match(/^CSH-(\d+)$/i);
-            if (cashMatch) {
-              const num = parseInt(cashMatch[1], 10);
-              if (!isNaN(num) && num > maxCashSerial) maxCashSerial = num;
-            } else {
-              const vatMatch = cleanRecNo.match(/^(?:INV-)?(\d+)$/i);
-              if (vatMatch) {
-                const num = parseInt(vatMatch[1], 10);
-                if (!isNaN(num) && num > maxVatSerial) maxVatSerial = num;
-              }
-            }
-          }
 
           return {
             id: displayId,
@@ -1412,22 +1512,6 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
             pickupStatus: 'PENDING'
           };
         });
-
-        // Automatically sync sequential serial numbers with the highest numbers in the database
-        if (maxVatSerial > 0) {
-          setNextInvoiceNumberState(prev => {
-            const nextVal = Math.max(prev, maxVatSerial + 1);
-            localStorage.setItem('nina_next_invoice_number', String(nextVal));
-            return nextVal;
-          });
-        }
-        if (maxCashSerial > 0) {
-          setNextCashInvoiceNumberState(prev => {
-            const nextVal = Math.max(prev, maxCashSerial + 1);
-            localStorage.setItem('nina_next_cash_invoice_number', String(nextVal));
-            return nextVal;
-          });
-        }
 
         const pickupMeta = (() => {
           try {
@@ -1693,6 +1777,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
   const hasPermission = (permission: Permission): boolean => {
     if (!isAuthenticated || !currentUser.id) return false;
     if (permission === 'view_production' || permission === 'record_production') return true;
+    if (permission === 'view_inventory' || permission === 'view_products') return true;
     if (currentUser.role === 'admin') return true;
     if (currentUser.role === 'general_manager') {
       // General Manager CANNOT access user management, settings PIN, or system logs
@@ -1945,6 +2030,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     setCustomers(prev => [...prev, newCust].sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })));
 
     const payload = {
+      temp_id: tempId,
       name: data.name,
       company: data.company,
       phone: data.phone,
@@ -1965,7 +2051,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       }
     }).catch(err => {
       console.warn('[ApiClient] Failed to persist customer:', err);
-      enqueueOfflineMutation({
+      queueIfBackendUnavailable(err, {
         client_mutation_id: generateUUID(),
         entity_type: 'customer',
         action: 'create',
@@ -1984,6 +2070,9 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
   };
 
   const updateCustomer = (customerId: string, data: Partial<Customer>) => {
+    const target = customers.find(c => c.id === customerId);
+    if (!target) return;
+    const updatedCustomer = { ...target, ...data };
     setCustomers(prev => {
       const updated = prev.map(c => c.id === customerId ? { ...c, ...data } : c);
       try {
@@ -2013,15 +2102,42 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       });
     }
 
-    apiClient.updateCustomer(customerId, {
-      name: data.name,
-      phone: data.phone,
-      email: data.email,
-      address: data.address,
-      category: data.category || 'RETAIL',
-      credit_limit: data.creditLimit ?? 0,
-      opening_debt: data.openingDebt
-    }).catch(err => console.warn('[ApiClient] Update customer failed:', err));
+    const customerData = {
+      name: updatedCustomer.name,
+      company: updatedCustomer.company,
+      phone: updatedCustomer.phone,
+      address: updatedCustomer.address,
+      status: updatedCustomer.status,
+      ...(systemScope === 'official' && data.openingDebt !== undefined
+        ? { official_opening_debt: data.openingDebt }
+        : {}),
+      ...(systemScope === 'cash' && data.openingDebt !== undefined
+        ? { cash_opening_debt: data.openingDebt }
+        : {}),
+    };
+    const pendingCreate = offlineQueue.find(item =>
+      item.entity_type === 'customer' &&
+      item.action === 'create' &&
+      item.payload.temp_id === customerId
+    );
+    if (pendingCreate) {
+      updateOfflineMutationPayload(pendingCreate.client_mutation_id, {
+        ...pendingCreate.payload,
+        ...customerData,
+      });
+    } else {
+      const numericId = parseInt(customerId.replace(/^cust-/, ''), 10);
+      const targetId = Number.isNaN(numericId) ? customerId : numericId;
+      apiClient.updateCustomer(targetId, customerData).catch(err => {
+        console.warn('[ApiClient] Update customer failed; retaining it in the offline queue:', err);
+        queueIfBackendUnavailable(err, {
+          client_mutation_id: generateUUID(),
+          entity_type: 'customer',
+          action: 'update',
+          payload: { id: targetId, data: customerData },
+        });
+      });
+    }
 
     logAuditEvent({
       action: 'UPDATE_CUSTOMER',
@@ -2320,7 +2436,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       date: entryDate
     }).catch(err => {
       console.warn('[ApiClient] Failed to persist opening debt balance:', err);
-      enqueueOfflineMutation({
+      queueIfBackendUnavailable(err, {
         client_mutation_id: generateUUID(),
         entity_type: 'add_debt',
         action: 'create',
@@ -2417,7 +2533,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       date: paymentDate
     }).catch(err => {
       console.warn('[ApiClient] Failed to record payment:', err);
-      enqueueOfflineMutation({
+      queueIfBackendUnavailable(err, {
         client_mutation_id: generateUUID(),
         entity_type: 'customer_payment',
         action: 'create',
@@ -2554,21 +2670,43 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     const target = products.find(p => p.id === productId);
     if (!target) return;
     const isUnpriced = target.unitPrice === null || target.unitPrice === 0;
-    const canManage = hasPermission('manage_products');
-
-    if (!isUnpriced && !canManage) {
-      throw new Error('This product already has a set price. Sales managers cannot modify master catalog prices, but may adjust price for the current transaction.');
-    }
 
     const updated = { ...target, unitPrice: newPrice };
-    setProducts(prev => prev.map(p => p.id === productId ? updated : p));
+    setProducts(prev => prev.map(p => p.id === productId ? {
+      ...updated,
+      official_price: newPrice,
+      cash_price: newPrice,
+    } : p));
 
-    try {
+    const priceField = systemScope === 'cash' ||
+      (systemScope === 'merged' && currentUser.vatMode === 'NON_VAT')
+      ? 'cash_price'
+      : 'official_price';
+    const productData = { name: target.name, [priceField]: newPrice };
+    const pendingCreate = offlineQueue.find(item =>
+      item.entity_type === 'product' &&
+      item.action === 'create' &&
+      item.payload.temp_id === productId
+    );
+    if (pendingCreate) {
+      updateOfflineMutationPayload(pendingCreate.client_mutation_id, {
+        ...pendingCreate.payload,
+        ...productData,
+      });
+    } else {
       const numericId = parseInt(productId.replace(/^p-/, ''), 10);
       const targetId = isNaN(numericId) ? productId : numericId;
-      await apiClient.updateProduct(targetId, { unit_price: newPrice });
-    } catch (err) {
-      console.warn('[ERPContext] Failed to update product catalog price via API:', err);
+      try {
+        await apiClient.updateProduct(targetId, productData);
+      } catch (err) {
+        console.warn('[ERPContext] Failed to update product catalog price; retaining it in the offline queue:', err);
+        queueIfBackendUnavailable(err, {
+          client_mutation_id: generateUUID(),
+          entity_type: 'product',
+          action: 'update',
+          payload: { id: targetId, data: productData },
+        });
+      }
     }
 
     logAuditEvent({
@@ -2587,7 +2725,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
 
   const clearCart = () => setCartItems([]);
 
-  const processCurrentSale = (customerName: string = 'Walk-in Customer', vatNumber: string = '', amountPaid?: number) => {
+  const processCurrentSale = async (customerName: string = 'Walk-in Customer', vatNumber: string = '', amountPaid?: number): Promise<Transaction | null> => {
     if (cartItems.length === 0) return null;
 
     const activeChannel: 'BANK' | 'CASH' = systemScope === 'official' ? 'BANK' : (systemScope === 'cash' ? 'CASH' : (currentUser.vatMode === 'VAT' ? 'BANK' : (currentUser.vatMode === 'NON_VAT' ? 'CASH' : paymentChannel)));
@@ -2602,19 +2740,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     const grandTotal = taxableSubtotal + vatTotal;
 
     const now = new Date();
-    const isCashMode = !isVatActive;
-
-    let invNumber: string;
-
-    if (isCashMode) {
-      const currentCashSerial = nextCashInvoiceNumber;
-      invNumber = `CSH-${currentCashSerial}`;
-      setNextCashInvoiceNumber(currentCashSerial + 1);
-    } else {
-      const currentVatSerial = nextInvoiceNumber;
-      invNumber = `INV-${currentVatSerial}`;
-      setNextInvoiceNumber(currentVatSerial + 1);
-    }
+    const invNumber = `PENDING-${Date.now()}`;
 
     const isCredit = activeSettlement === 'DEBT' || paymentMethod === 'CREDIT';
     const effectiveAmountPaid = isCredit ? (amountPaid !== undefined ? amountPaid : 0) : grandTotal;
@@ -2715,38 +2841,70 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       return inv;
     }));
 
-    apiClient.processSale({
-      receiptNo: invNumber,
-      customerId: matchingCust?.id,
-      customerName: matchingCust ? matchingCust.name : customerName,
-      paymentMethod: activeChannel,
-      paymentChannel: activeChannel,
-      settlementStatus: activeSettlement,
-      vatNumber,
-      amountPaid: effectiveAmountPaid,
-      items: cartItems.map(item => ({
-        productId: item.productId,
-        unitPrice: item.unitPrice,
-        qty: item.qty,
-        discountPercent: item.discountPercent
-      }))
-    }).then((createdTx: any) => {
-      if (createdTx && createdTx.receipt_no) {
+    let receiptToShow = newTx;
+    try {
+      const createdTx: any = await apiClient.processSale({
+        customerId: matchingCust?.id,
+        customerName: matchingCust ? matchingCust.name : customerName,
+        date: newTx.date,
+        time: newTx.time,
+        subtotal,
+        discountAmount: discountTotal,
+        vatAmount: vatTotal,
+        payableAmount: grandTotal,
+        paymentMethod: activeChannel,
+        paymentChannel: activeChannel,
+        settlementStatus: activeSettlement,
+        vatNumber,
+        amountPaid: effectiveAmountPaid,
+        items: cartItems.map(item => ({
+          productId: item.productId,
+          unitPrice: item.unitPrice,
+          qty: item.qty,
+          discountPercent: item.discountPercent
+        }))
+      });
+      const persistedTransaction = createdTx?.transaction;
+      if (persistedTransaction?.receipt_no) {
+        receiptToShow = {
+          ...newTx,
+          id: persistedTransaction.receipt_no,
+          receiptNo: persistedTransaction.receipt_no
+        };
         setSales(prev => prev.map(s => (s.id === newTx.id || s.receiptNo === newTx.receiptNo) ? {
           ...s,
-          id: createdTx.receipt_no,
-          receiptNo: createdTx.receipt_no
+          id: persistedTransaction.receipt_no,
+          receiptNo: persistedTransaction.receipt_no
         } : s));
+        setLedgerEntries(prev => prev.map(entry =>
+          entry.referenceNo === newTx.receiptNo || entry.receiptNo === newTx.receiptNo
+            ? {
+                ...entry,
+                referenceNo: persistedTransaction.receipt_no,
+                receiptNo: persistedTransaction.receipt_no,
+                description: entry.description.replace(newTx.receiptNo, persistedTransaction.receipt_no),
+              }
+            : entry
+        ));
+        await refreshSystemSettings();
+      } else {
+        setOfflineSyncError('The backend saved the sale but did not return its official invoice number. Refresh the sales list before printing.');
       }
-    }).catch(err => {
+    } catch (err) {
       console.warn('[ApiClient] Failed to process sale API:', err);
-      enqueueOfflineMutation({
+      queueIfBackendUnavailable(err, {
         client_mutation_id: generateUUID(),
         entity_type: 'transaction',
         action: 'create',
         payload: {
           customer_id: matchingCust?.id,
           customer_name: matchingCust ? matchingCust.name : customerName,
+          date: newTx.date,
+          time: newTx.time,
+          subtotal,
+          discount_amount: discountTotal,
+          vat_amount: vatTotal,
+          payable_amount: grandTotal,
           payment_method: activeChannel,
           payment_channel: activeChannel,
           settlement_status: activeSettlement,
@@ -2755,24 +2913,24 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
           items: cartItems.map(item => ({
             product_id: item.productId,
             unit_price: item.unitPrice,
-            qty: item.qty,
+            quantity: item.qty,
             discount_percent: item.discountPercent || 0
           }))
         }
       });
-    });
+    }
 
     clearCart();
-    openReceipt(newTx);
+    openReceipt(receiptToShow);
 
     logAuditEvent({
       action: 'CREATE_SALE',
       category: 'SALES',
       priority: 'MEDIUM',
-      details: `Processed sale #${newTx.id} for ${newTx.customerName} - Total: ₦${newTx.grandTotal.toLocaleString('en-NG', { minimumFractionDigits: 2 })} (${newTx.settlementStatus || 'PAID'}).`
+      details: `Processed sale #${receiptToShow.id} for ${receiptToShow.customerName} - Total: ₦${receiptToShow.grandTotal.toLocaleString('en-NG', { minimumFractionDigits: 2 })} (${receiptToShow.settlementStatus || 'PAID'}).`
     });
 
-    return newTx;
+    return receiptToShow;
   };
 
   // Sales Submission & Admin Edit Authorization PIN Engine
@@ -3195,50 +3353,47 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     const parsedProdId = isNaN(Number(product.id)) ? product.id : Number(product.id);
     const mutationPayload = {
       product_id: parsedProdId,
-      quantity_kg: data.quantityKg,
+      quantity: data.quantityKg,
       cost_per_unit_naira: data.costPerUnitNaira,
       supervisor_name: data.supervisorName || currentUser.name,
       remarks: data.remarks,
       date: effectiveDate
     };
 
-    if (isBackendConnected) {
-      try {
-        const res = await apiClient.recordProductionBatch({
-          productId: mutationPayload.product_id,
-          quantityKg: mutationPayload.quantity_kg,
-          costPerUnitNaira: mutationPayload.cost_per_unit_naira,
-          supervisorName: mutationPayload.supervisor_name,
-          remarks: mutationPayload.remarks,
-          date: mutationPayload.date
-        });
+    try {
+      const res = await apiClient.recordProductionBatch({
+        productId: mutationPayload.product_id,
+        quantityKg: mutationPayload.quantity,
+        costPerUnitNaira: mutationPayload.cost_per_unit_naira,
+        supervisorName: mutationPayload.supervisor_name,
+        remarks: mutationPayload.remarks,
+        date: mutationPayload.date
+      });
 
-        if (res && res.id) {
-          setProductionBatches(prev => {
-            const updated = prev.map(b => b.id === newBatch.id ? {
-              ...b,
-              id: String(res.id),
-              batchNo: res.batch_no || b.batchNo
-            } : b);
-            try {
-              localStorage.setItem('nina_production_batches', JSON.stringify(updated));
-            } catch (e) {}
-            return updated;
-          });
-          return;
-        }
-      } catch (err) {
-        console.warn('[ApiClient] Direct production batch call failed, enqueuing offline mutation:', err);
+      const persistedBatch = res?.batch;
+      if (!persistedBatch?.id) {
+        throw new Error('The backend did not confirm the production batch.');
       }
+      setProductionBatches(prev => {
+        const updated = prev.map(b => b.id === newBatch.id ? {
+          ...b,
+          id: String(persistedBatch.id),
+          batchNo: persistedBatch.batch_no || b.batchNo
+        } : b);
+        try {
+          localStorage.setItem('nina_production_batches', JSON.stringify(updated));
+        } catch (e) {}
+        return updated;
+      });
+    } catch (err) {
+      console.warn('[ApiClient] Direct production batch request failed:', err);
+      queueIfBackendUnavailable(err, {
+        client_mutation_id: generateUUID(),
+        entity_type: 'production_batch',
+        action: 'create',
+        payload: mutationPayload
+      });
     }
-
-    // If offline or direct API call failed: Enqueue offline mutation and persist to offline queue
-    enqueueOfflineMutation({
-      client_mutation_id: generateUUID(),
-      entity_type: 'production_batch',
-      action: 'create',
-      payload: mutationPayload
-    });
   };
 
   const transferProduction = async (data: {
@@ -3301,7 +3456,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
 
     apiClient.adjustStock(rawId, quantityChange, reason).catch(err => {
       console.warn('[ApiClient] Failed stock adjustment:', err);
-      enqueueOfflineMutation({
+      queueIfBackendUnavailable(err, {
         client_mutation_id: generateUUID(),
         entity_type: 'inventory_adjustment',
         action: 'create',
@@ -3327,22 +3482,36 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     const created: Product = { ...newP, id: tempId };
     setProducts(prev => [...prev, created]);
 
-    apiClient.createProduct({
+    const payload = {
       sku: created.sku,
       name: created.name,
       category: created.category,
-      unit_price: created.unitPrice,
-      cost_price: created.costPerUnit,
-      stock_qty: created.stockQuantity,
       unit: created.unit,
-      reorder_level: created.reorderPoint
-    }).then(res => {
-      if (res && res.id) {
-        const persistedId = String(res.id);
+      reorder_level: created.reorderPoint,
+      official_price: Number(created.unitPrice ?? created.official_price ?? created.cash_price) || 0,
+      cash_price: Number(created.unitPrice ?? created.cash_price ?? created.official_price) || 0,
+      cost_price: Number(created.costPerUnit) || 0,
+      official_stock: Number(created.official_stock ?? (systemScope === 'official' ? created.stockQuantity : 0)) || 0,
+      cash_stock: Number(created.cash_stock ?? (systemScope === 'cash' ? created.stockQuantity : 0)) || 0,
+      temp_id: tempId,
+    };
+
+    apiClient.createProduct(payload).then(res => {
+      const persistedProduct = res?.id ? res : res?.product;
+      if (persistedProduct?.id) {
+        const persistedId = String(persistedProduct.id);
         setProducts(prev => prev.map(p => p.id === tempId ? { ...p, id: persistedId } : p));
         setInventory(prev => prev.map(inv => inv.id === `inv-${tempId}` ? { ...inv, id: `inv-${persistedId}` } : inv));
       }
-    }).catch(err => console.warn('[ApiClient] Failed to create product API:', err));
+    }).catch(err => {
+      console.warn('[ApiClient] Failed to create product API:', err);
+      queueIfBackendUnavailable(err, {
+        client_mutation_id: generateUUID(),
+        entity_type: 'product',
+        action: 'create',
+        payload,
+      });
+    });
 
     logAuditEvent({
       action: 'CREATE_PRODUCT',
@@ -3355,17 +3524,40 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
   };
 
   const updateProduct = (updatedP: Product) => {
-    setProducts(prev => prev.map(p => p.id === updatedP.id ? updatedP : p));
-    apiClient.updateProduct(updatedP.id, {
-      sku: updatedP.sku,
-      name: updatedP.name,
-      category: updatedP.category,
-      unit_price: updatedP.unitPrice,
-      cost_price: updatedP.costPerUnit,
-      stock_qty: updatedP.stockQuantity,
-      unit: updatedP.unit,
-      reorder_level: updatedP.reorderPoint
-    }).catch(err => console.warn('[ApiClient] Failed to update product API:', err));
+    const sharedPrice = Number(updatedP.unitPrice) || 0;
+    const synchronizedProduct = {
+      ...updatedP,
+      official_price: sharedPrice,
+      cash_price: sharedPrice,
+    };
+    setProducts(prev => prev.map(p => p.id === updatedP.id ? synchronizedProduct : p));
+    const payload = {
+      name: synchronizedProduct.name,
+      category: synchronizedProduct.category,
+      unit: synchronizedProduct.unit,
+      reorder_level: synchronizedProduct.reorderPoint,
+      official_price: sharedPrice,
+      cash_price: sharedPrice,
+      cost_price: Number(synchronizedProduct.costPerUnit) || 0,
+    };
+    const pendingCreate = offlineQueue.find(item =>
+      item.entity_type === 'product' &&
+      item.action === 'create' &&
+      item.payload?.temp_id === updatedP.id
+    );
+    if (pendingCreate) {
+      updateOfflineMutationPayload(pendingCreate.client_mutation_id, { ...pendingCreate.payload, ...payload });
+    } else {
+      apiClient.updateProduct(updatedP.id, payload).catch(err => {
+        console.warn('[ApiClient] Failed to update product API:', err);
+        queueIfBackendUnavailable(err, {
+          client_mutation_id: generateUUID(),
+          entity_type: 'product',
+          action: 'update',
+          payload: { id: updatedP.id, data: payload },
+        });
+      });
+    }
 
     logAuditEvent({
       action: 'UPDATE_PRODUCT',
@@ -3392,7 +3584,24 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       localStorage.setItem('nina_deleted_products_meta', JSON.stringify(stored));
     } catch {}
 
-    apiClient.deleteProduct(productId).catch(err => console.warn('[ApiClient] Delete product failed:', err));
+    const pendingCreate = offlineQueue.find(item =>
+      item.entity_type === 'product' &&
+      item.action === 'create' &&
+      item.payload?.temp_id === productId
+    );
+    if (pendingCreate) {
+      removeOfflineMutation(pendingCreate.client_mutation_id);
+    } else {
+      apiClient.deleteProduct(productId).catch(err => {
+        console.warn('[ApiClient] Delete product failed:', err);
+        queueIfBackendUnavailable(err, {
+          client_mutation_id: generateUUID(),
+          entity_type: 'product',
+          action: 'delete',
+          payload: { id: productId },
+        });
+      });
+    }
 
     logAuditEvent({
       action: 'DELETE_PRODUCT',
@@ -3573,7 +3782,26 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       localStorage.setItem('nina_deleted_customers_meta', JSON.stringify(stored));
     } catch {}
 
-    apiClient.deleteCustomer(customerId).catch(err => console.warn('[ApiClient] Delete customer failed:', err));
+    const pendingCreate = offlineQueue.find(item =>
+      item.entity_type === 'customer' &&
+      item.action === 'create' &&
+      item.payload.temp_id === customerId
+    );
+    if (pendingCreate) {
+      removeOfflineMutation(pendingCreate.client_mutation_id);
+    } else {
+      const numericId = parseInt(customerId.replace(/^cust-/, ''), 10);
+      const targetId = Number.isNaN(numericId) ? customerId : numericId;
+      apiClient.deleteCustomer(targetId).catch(err => {
+        console.warn('[ApiClient] Delete customer failed; retaining it in the offline queue:', err);
+        queueIfBackendUnavailable(err, {
+          client_mutation_id: generateUUID(),
+          entity_type: 'customer',
+          action: 'delete',
+          payload: { id: targetId },
+        });
+      });
+    }
 
     logAuditEvent({
       action: 'DELETE_CUSTOMER',
@@ -3778,12 +4006,13 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       description: expData.description,
       amount: expData.amount,
       paymentMethod: expData.paymentMethod || 'CASH',
-      spentBy: expData.spentBy || expData.loggedBy || 'Admin'
+      spentBy: expData.spentBy || expData.loggedBy || 'Admin',
+      date: expData.date || new Date().toISOString().split('T')[0]
     };
 
     apiClient.createExpense(payload).catch(err => {
       console.warn('[ApiClient] Create expense failed:', err);
-      enqueueOfflineMutation({
+      queueIfBackendUnavailable(err, {
         client_mutation_id: generateUUID(),
         entity_type: 'expense',
         action: 'create',
@@ -3792,7 +4021,8 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
           description: payload.description,
           amount: payload.amount,
           payment_method: payload.paymentMethod,
-          spent_by: payload.spentBy
+          spent_by: payload.spentBy,
+          date: payload.date
         }
       });
     });
@@ -4322,7 +4552,14 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
         setSearchQuery,
         isBackendConnected,
         offlineQueueCount: offlineQueue.length,
+        offlineQueue,
+        isSyncingOfflineQueue,
+        offlineSyncError,
+        dismissOfflineSyncError: () => setOfflineSyncError(null),
         flushOfflineQueue,
+        updateOfflineMutationPayload,
+        removeOfflineMutation,
+        clearOfflineQueue,
         auditLogs,
         logAuditEvent,
         fetchRemoteAuditLogs,

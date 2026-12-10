@@ -158,20 +158,22 @@ class ImportLegacyNinaDataCommand extends Command
             // Format receipt numbers: INV-xxxx for official, CSH-xxxx for cash
             if ($channel === 'official') {
                 if (preg_match('/(?:INV-)?(\d+)/i', $rawReceipt, $matches)) {
-                    $num = (int) $matches[1];
-                    $maxOfficialNum = max($maxOfficialNum, $num);
                     $receiptNo = 'INV-' . $matches[1];
                 } else {
                     $receiptNo = str_starts_with($rawReceipt, 'INV-') ? $rawReceipt : ('INV-' . $rawReceipt);
                 }
             } else {
                 if (preg_match('/(?:CSH-)?(\d+)/i', $rawReceipt, $matches)) {
-                    $num = (int) $matches[1];
-                    $maxCashNum = max($maxCashNum, $num);
                     $receiptNo = 'CSH-' . $matches[1];
                 } else {
                     $receiptNo = str_starts_with($rawReceipt, 'CSH-') ? $rawReceipt : ('CSH-' . $rawReceipt);
                 }
+            }
+            $serialNumber = ChannelSequence::serialNumberFromReceipt($receiptNo, $channel);
+            if ($channel === 'official') {
+                $maxOfficialNum = max($maxOfficialNum, $serialNumber ?? 0);
+            } else {
+                $maxCashNum = max($maxCashNum, $serialNumber ?? 0);
             }
 
             // Ensure valid customer reference or create placeholder
