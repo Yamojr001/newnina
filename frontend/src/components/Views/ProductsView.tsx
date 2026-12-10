@@ -108,29 +108,18 @@ export const ProductsView: React.FC = () => {
     )
   ), [products, coverEditingProduct?.id]);
 
-  const filteredCoverSettingsParents = useMemo(() => {
+  const matchingCoverSettingsParents = useMemo(() => {
     const query = coverParentSearch.trim().toLocaleLowerCase();
-    const matches = availableCoverSettingsParents.filter(parent =>
+    return availableCoverSettingsParents.filter(parent =>
       !query ||
       parent.name.toLocaleLowerCase().includes(query) ||
       parent.sku.toLocaleLowerCase().includes(query)
     );
-    const selected = availableCoverSettingsParents.find(parent =>
-      String(parent.id) === coverParentId
-    );
-    if (selected && !matches.some(parent => String(parent.id) === coverParentId)) {
-      return [selected, ...matches];
-    }
-    return matches;
-  }, [availableCoverSettingsParents, coverParentSearch, coverParentId]);
-
-  const coverParentSearchHasMatches = useMemo(() => {
-    const query = coverParentSearch.trim().toLocaleLowerCase();
-    return !query || availableCoverSettingsParents.some(parent =>
-      parent.name.toLocaleLowerCase().includes(query) ||
-      parent.sku.toLocaleLowerCase().includes(query)
-    );
   }, [availableCoverSettingsParents, coverParentSearch]);
+
+  const selectedCoverParent = availableCoverSettingsParents.find(parent =>
+    String(parent.id) === coverParentId
+  );
 
   // Unique Categories from products list
   const categoriesList = useMemo(() => {
@@ -1262,31 +1251,47 @@ export const ProductsView: React.FC = () => {
                 <span>This product is a cover for another item</span>
               </label>
               {coverEnabled ? (
-                <label className="block text-xs font-bold text-slate-700">
-                  Parent product
+                <div className="space-y-2">
+                  <label htmlFor="cover-parent-search" className="block text-xs font-bold text-slate-700">Search parent product by name or SKU</label>
                   <input
+                    id="cover-parent-search"
                     type="search"
                     value={coverParentSearch}
                     onChange={event => setCoverParentSearch(event.target.value)}
                     placeholder="Search parent by name or SKU"
-                    className="mt-1 w-full rounded border border-slate-300 bg-white p-2 text-xs font-normal"
+                    aria-label="Search parent products by name or SKU"
+                    className="w-full rounded border border-slate-300 bg-white p-2 text-xs font-normal"
                   />
-                  <select
-                    required
-                    value={coverParentId}
-                    onChange={event => setCoverParentId(event.target.value)}
-                    className="mt-2 w-full rounded border border-slate-300 bg-white p-2 text-xs"
-                  >
-                    <option value="">Select parent product</option>
-                    {filteredCoverSettingsParents.map(parent => (
-                      <option key={parent.id} value={parent.id}>{parent.sku} — {parent.name}</option>
-                    ))}
-                  </select>
-                  {coverParentSearch.trim() && !coverParentSearchHasMatches && (
-                    <span className="mt-1 block font-normal text-slate-500">No other parent products match that search.</span>
+                  {selectedCoverParent ? (
+                    <p className="text-xs font-semibold text-violet-800">
+                      Selected parent: {selectedCoverParent.sku} — {selectedCoverParent.name}
+                    </p>
+                  ) : (
+                    <p className="text-xs text-slate-600">Select a parent item from the matching results below.</p>
                   )}
-                  <span className="mt-1 block font-normal text-slate-600">The cover keeps independent stock; selling one parent item deducts one cover.</span>
-                </label>
+                  <div className="max-h-48 overflow-y-auto rounded border border-slate-200 bg-white" aria-label="Matching parent products">
+                    {matchingCoverSettingsParents.length ? matchingCoverSettingsParents.map(parent => {
+                      const isSelected = String(parent.id) === coverParentId;
+                      return (
+                        <button
+                          key={parent.id}
+                          type="button"
+                          aria-pressed={isSelected}
+                          onClick={() => setCoverParentId(String(parent.id))}
+                          className={`block w-full border-b border-slate-100 px-3 py-2 text-left text-xs last:border-b-0 ${
+                            isSelected ? 'bg-violet-100 font-bold text-violet-900' : 'text-slate-800 hover:bg-slate-50'
+                          }`}
+                        >
+                          <span className="font-mono font-bold">{parent.sku}</span>
+                          <span> — {parent.name}</span>
+                        </button>
+                      );
+                    }) : (
+                      <p className="p-3 text-xs text-slate-500">No parent products match this search.</p>
+                    )}
+                  </div>
+                  <p className="text-[11px] text-slate-600">The cover keeps independent stock; selling one parent item deducts one cover.</p>
+                </div>
               ) : (
                 <p className="rounded border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">This product will be unlinked from its parent and treated as an independent item.</p>
               )}
