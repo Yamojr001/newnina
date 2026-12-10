@@ -10,6 +10,7 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({ isOpen, onCl
   const { addCustomer, requestAdminAuth } = useERP();
   const [name, setName] = useState('');
   const [company, setCompany] = useState('');
+  const [tin, setTin] = useState('');
   const [phone, setPhone] = useState('');
   const [email, setEmail] = useState('');
   const [address, setAddress] = useState('');
@@ -19,6 +20,7 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({ isOpen, onCl
   const resetForm = () => {
     setName('');
     setCompany('');
+    setTin('');
     setPhone('');
     setEmail('');
     setAddress('');
@@ -53,6 +55,7 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({ isOpen, onCl
       addCustomer({
         name: name.trim(),
         company: company.trim() || undefined,
+        tin: tin.trim() || null,
         phone: phone.trim() || undefined,
         email: email.trim() || undefined,
         address: address.trim() || undefined,
@@ -81,7 +84,7 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({ isOpen, onCl
 
   return (
     <div className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-      <div className="bg-white border border-slate-200 rounded-lg shadow-lg max-w-md w-full p-5 space-y-4">
+      <div className="bg-white border border-slate-200 rounded-lg shadow-lg max-w-md w-full max-h-[90vh] overflow-y-auto p-5 space-y-4">
         <div className="flex justify-between items-center pb-2 border-b border-slate-100">
           <h3 className="font-semibold text-sm text-slate-900">Register New Customer</h3>
           <button onClick={handleClose} className="text-slate-400 hover:text-slate-700 text-xs font-semibold">
@@ -110,6 +113,17 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({ isOpen, onCl
               value={company}
               onChange={(e) => setCompany(e.target.value)}
               className="w-full border border-slate-200 p-2 rounded bg-white text-slate-900 focus:outline-none focus:border-slate-400"
+            />
+          </div>
+
+          <div>
+            <label className="block font-medium text-slate-700 mb-1">Customer TIN (Optional)</label>
+            <input
+              type="text"
+              value={tin}
+              onChange={(e) => setTin(e.target.value)}
+              placeholder="Enter customer tax identification number"
+              className="w-full border border-slate-200 p-2 font-mono rounded bg-white text-slate-900 focus:outline-none focus:border-slate-400"
             />
           </div>
 
@@ -162,7 +176,7 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({ isOpen, onCl
                       : 'bg-white text-slate-600 border border-slate-200'
                   }`}
                 >
-                  + Debt (Owed)
+                  - Debt (Owed)
                 </button>
                 <button
                   type="button"
@@ -173,7 +187,7 @@ export const AddCustomerModal: React.FC<AddCustomerModalProps> = ({ isOpen, onCl
                       : 'bg-white text-slate-600 border border-slate-200'
                   }`}
                 >
-                  - Credit (Advance)
+                  + Advance
                 </button>
               </div>
             </div>

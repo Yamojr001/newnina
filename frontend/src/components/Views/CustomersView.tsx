@@ -310,6 +310,7 @@ export const CustomersView: React.FC = () => {
               <tr>
                 <th className="p-3">Customer / Company</th>
                 <th className="p-3">Phone</th>
+                <th className="p-3">TIN</th>
                 {systemScope === 'merged' ? (
                   <>
                     <th className="p-3 text-right">Balance B/F</th>
@@ -317,14 +318,14 @@ export const CustomersView: React.FC = () => {
                     <th className="p-3 text-right">Paid (₦)</th>
                     <th className="p-3 text-right">Balance A</th>
                     <th className="p-3 text-right">Balance B</th>
-                    <th className="p-3 text-right">Total Net Debt</th>
+                    <th className="p-3 text-right">Net Position (+ Advance / - Debt)</th>
                   </>
                 ) : (
                   <>
                     <th className="p-3 text-right">Balance B/F</th>
                     <th className="p-3 text-right">Purchases (₦)</th>
                     <th className="p-3 text-right">Paid (₦)</th>
-                    <th className="p-3 text-right">Current Net Balance (₦)</th>
+                    <th className="p-3 text-right">Current Net Balance (+ Advance / - Debt)</th>
                   </>
                 )}
                 <th className="p-3 text-center">Actions</th>
@@ -333,7 +334,7 @@ export const CustomersView: React.FC = () => {
             <tbody className="divide-y divide-slate-100 text-slate-700">
               {filteredCustomers.length === 0 ? (
                 <tr>
-                  <td colSpan={systemScope === 'merged' ? 9 : 7} className="p-8 text-center text-slate-400 italic">
+                  <td colSpan={systemScope === 'merged' ? 10 : 8} className="p-8 text-center text-slate-400 italic">
                     No customer accounts match your search.
                   </td>
                 </tr>
@@ -356,6 +357,10 @@ export const CustomersView: React.FC = () => {
 
                       <td className="p-3 text-[11px] font-mono text-slate-600">
                         {cust.phone || '—'}
+                      </td>
+
+                      <td className="p-3 text-[11px] font-mono text-slate-600">
+                        {cust.tin || '—'}
                       </td>
 
                       {systemScope === 'merged' ? (
@@ -409,7 +414,7 @@ export const CustomersView: React.FC = () => {
                               </span>
                             ) : mrgBal < 0 ? (
                               <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                +₦{Math.abs(mrgBal).toLocaleString('en-NG', { minimumFractionDigits: 2 })} (Credit)
+                                +₦{Math.abs(mrgBal).toLocaleString('en-NG', { minimumFractionDigits: 2 })} (Advance)
                               </span>
                             ) : (
                               <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] text-slate-500 border border-slate-200 bg-slate-50">
@@ -445,7 +450,7 @@ export const CustomersView: React.FC = () => {
                               </span>
                             ) : bal < 0 ? (
                               <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                                +₦{Math.abs(bal).toLocaleString('en-NG', { minimumFractionDigits: 2 })} (Credit)
+                                +₦{Math.abs(bal).toLocaleString('en-NG', { minimumFractionDigits: 2 })} (Advance)
                               </span>
                             ) : (
                               <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono text-slate-500 border border-slate-200 bg-slate-50">

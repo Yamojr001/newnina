@@ -2,6 +2,7 @@ import React from 'react';
 import { CustomerPayment } from '../../types';
 import { Printer } from 'iconoir-react';
 import { NinaBrandLogo } from '../Common/NinaBrandLogo';
+import { formatCustomerBalance } from '../../utils/customerBalance';
 
 interface PaymentVoucherModalProps {
   voucher: CustomerPayment | null;
@@ -73,27 +74,19 @@ export const PaymentVoucherModal: React.FC<PaymentVoucherModalProps> = ({ vouche
 
           <div className="flex justify-between pt-2 text-xs font-mono border-t border-slate-200">
             <div>
-              <span className="text-slate-400 block text-[10px]">BALANCE BEFORE:</span>
+              <span className="text-slate-400 block text-[10px]">BALANCE BEFORE (+ Advance / - Debt):</span>
               <span className="font-semibold">
-                {voucher.balanceBefore > 0 ? (
-                  <span className="text-rose-700">-₦{voucher.balanceBefore.toLocaleString()} (Debt)</span>
-                ) : voucher.balanceBefore < 0 ? (
-                  <span className="text-emerald-700">+₦{Math.abs(voucher.balanceBefore).toLocaleString()} (Credit)</span>
-                ) : (
-                  <span className="text-slate-600">₦0.00</span>
-                )}
+                <span className={voucher.balanceBefore > 0 ? 'text-rose-700' : voucher.balanceBefore < 0 ? 'text-emerald-700' : 'text-slate-600'}>
+                  {formatCustomerBalance(voucher.balanceBefore)} {voucher.balanceBefore > 0 ? '(Debt)' : voucher.balanceBefore < 0 ? '(Advance)' : '(Cleared)'}
+                </span>
               </span>
             </div>
             <div className="text-right">
-              <span className="text-slate-400 block text-[10px]">BALANCE AFTER:</span>
+              <span className="text-slate-400 block text-[10px]">BALANCE AFTER (+ Advance / - Debt):</span>
               <span className="font-semibold">
-                {voucher.balanceAfter > 0 ? (
-                  <span className="text-rose-700">-₦{voucher.balanceAfter.toLocaleString()} (Debt)</span>
-                ) : voucher.balanceAfter < 0 ? (
-                  <span className="text-emerald-700">+₦{Math.abs(voucher.balanceAfter).toLocaleString()} (Credit)</span>
-                ) : (
-                  <span className="text-slate-600">₦0.00</span>
-                )}
+                <span className={voucher.balanceAfter > 0 ? 'text-rose-700' : voucher.balanceAfter < 0 ? 'text-emerald-700' : 'text-slate-600'}>
+                  {formatCustomerBalance(voucher.balanceAfter)} {voucher.balanceAfter > 0 ? '(Debt)' : voucher.balanceAfter < 0 ? '(Advance)' : '(Cleared)'}
+                </span>
               </span>
             </div>
           </div>

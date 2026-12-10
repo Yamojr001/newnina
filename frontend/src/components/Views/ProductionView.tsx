@@ -53,6 +53,7 @@ export const ProductionView: React.FC = () => {
   const [transferQuantity, setTransferQuantity] = useState('');
   const [transferMessage, setTransferMessage] = useState('');
   const [isTransferring, setIsTransferring] = useState(false);
+  const [isRecordingBatch, setIsRecordingBatch] = useState(false);
 
   // History Filter State
   const [historySearch, setHistorySearch] = useState<string>('');
@@ -113,7 +114,7 @@ export const ProductionView: React.FC = () => {
     ? selectedProduct?.official_stock
     : selectedProduct?.cash_stock) || 0;
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!hasPermission('record_production')) {
       alert('Access Restricted: You do not have permission to record production batches.');
@@ -128,18 +129,27 @@ export const ProductionView: React.FC = () => {
       return;
     }
 
-    recordBatch({
-      productId,
-      quantityKg,
-      costPerUnitNaira: selectedProduct?.costPerUnit || 0,
-      supervisorName: supervisorName.trim() || currentUser.name,
-      remarks: remarks.trim() || `Production output produced during ${shift}`,
-      date,
-      channel: isCash ? 'CASH' : 'OFFICIAL'
-    });
+    setIsRecordingBatch(true);
+    try {
+      const result = await recordBatch({
+        productId,
+        quantityKg,
+        costPerUnitNaira: selectedProduct?.costPerUnit || 0,
+        supervisorName: supervisorName.trim() || currentUser.name,
+        remarks: remarks.trim() || `Production output produced during ${shift}`,
+        date,
+        channel: isCash ? 'CASH' : 'OFFICIAL'
+      });
 
-    alert(`Production batch logged successfully! +${quantityKg.toLocaleString()} ${selectedProduct?.unit || 'pcs'} added to ${selectedProduct?.name || 'product'} stock.`);
-    setRemarks('Quality inspection passed. Verified wall thickness and color uniformity.');
+      alert(result === 'queued'
+        ? `Production batch saved locally and queued for backend sync. +${quantityKg.toLocaleString()} ${selectedProduct?.unit || 'pcs'} added to ${selectedProduct?.name || 'product'} stock.`
+        : `Production batch confirmed by the backend! +${quantityKg.toLocaleString()} ${selectedProduct?.unit || 'pcs'} added to ${selectedProduct?.name || 'product'} stock.`);
+      setRemarks('Quality inspection passed. Verified wall thickness and color uniformity.');
+    } catch (error) {
+      alert(error instanceof Error ? `Production batch was not recorded: ${error.message}` : 'Production batch was not recorded.');
+    } finally {
+      setIsRecordingBatch(false);
+    }
   };
 
   const handleTransferSubmit = async (e: React.FormEvent) => {
@@ -594,15 +604,15 @@ export const ProductionView: React.FC = () => {
 
             <button
               type="submit"
-              disabled={!hasPermission('record_production')}
+              disabled={!hasPermission('record_production') || isRecordingBatch}
               className={`w-full py-2.5 text-xs font-bold text-white flex items-center justify-center gap-2 rounded uppercase tracking-wider shadow-sm transition-all ${
-                hasPermission('record_production')
+                hasPermission('record_production') && !isRecordingBatch
                   ? 'bg-[#091426] hover:bg-[#122442] cursor-pointer'
                   : 'bg-slate-400 cursor-not-allowed'
               }`}
             >
               <FloppyDisk className="w-4 h-4 text-emerald-400" />
-              LOG BATCH OUTPUT TO INVENTORY
+              {isRecordingBatch ? 'SAVING BATCH...' : 'LOG BATCH OUTPUT TO INVENTORY'}
             </button>
           </form>
         </section>

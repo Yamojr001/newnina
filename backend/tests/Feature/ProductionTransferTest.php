@@ -99,6 +99,44 @@ class ProductionTransferTest extends TestCase
         $this->assertSame(1, ProductionBatch::count());
     }
 
+    public function test_production_history_returns_records_beyond_the_old_hundred_batch_cap(): void
+    {
+        $admin = User::create([
+            'name' => 'Production History Admin',
+            'username' => 'production-history-admin',
+            'password' => 'secret',
+            'role' => 'admin',
+            'channel_access' => 'ALL',
+        ]);
+        $product = Product::create([
+            'sku' => 'PRODUCTION-HISTORY-001',
+            'name' => 'Production History Product',
+            'category' => 'Test',
+        ]);
+
+        for ($index = 1; $index <= 105; $index++) {
+            ProductionBatch::create([
+                'channel' => 'official',
+                'batch_no' => "HISTORY-{$index}",
+                'product_id' => $product->id,
+                'quantity_kg' => 1,
+                'supervisor_name' => 'Production History Test',
+                'date' => now()->subDays($index)->toDateString(),
+            ]);
+        }
+
+        $response = $this->actingAs($admin)
+            ->getJson('/api/official/production?limit=5000')
+            ->assertOk();
+
+        $this->assertCount(105, $response->json());
+        $this->assertSame('HISTORY-105', $response->json()[104]['batch_no']);
+        $this->assertCount(
+            10,
+            $this->actingAs($admin)->getJson('/api/official/production?limit=10')->assertOk()->json()
+        );
+    }
+
     public function test_admin_transfer_reallocates_batch_and_stock_without_inventory_issue_or_receipt(): void
     {
         $admin = User::create([

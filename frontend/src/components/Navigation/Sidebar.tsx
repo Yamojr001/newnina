@@ -51,6 +51,7 @@ const NAV_ITEMS: NavItem[] = [
   { id: 'discounts', label: 'Cashback & Rebates', icon: Percentage, permission: 'view_customers', category: 'MANAGEMENT' },
   { id: 'products', label: 'Product Catalog', icon: Package, permission: 'view_products', category: 'MANAGEMENT' },
   { id: 'price_list', label: 'Price List', icon: Page, permission: 'view_products', category: 'MANAGEMENT' },
+  { id: 'price_increase', label: 'Bulk Price Increase', icon: Percentage, permission: 'view_products', category: 'MANAGEMENT' },
   { id: 'expenses', label: 'Expenses', icon: Page, permission: 'view_expenses', category: 'MANAGEMENT' },
   { id: 'reports', label: 'Audits & Reports', icon: GraphUp, permission: 'view_reports', category: 'MANAGEMENT' },
 

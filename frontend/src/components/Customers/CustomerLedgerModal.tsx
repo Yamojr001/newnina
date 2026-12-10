@@ -3,6 +3,7 @@ import { Customer } from '../../types';
 import { useERP } from '../../context/ERPContext';
 import { AlterBalanceModal } from './AlterBalanceModal';
 import { Printer, Lock, Key, Check } from 'iconoir-react';
+import { formatCustomerBalance } from '../../utils/customerBalance';
 
 interface CustomerLedgerModalProps {
   customer: Customer | null;
@@ -204,11 +205,11 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ custom
               Opening Balance B/F
             </span>
             <div className="font-mono text-base font-semibold text-slate-800 mt-0.5">
-              ₦{currentOpening.toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+              {formatCustomerBalance(currentOpening)}
             </div>
             {effectiveMode === 'ALL' ? (
               <span className="text-[10px] text-slate-500 block mt-1 font-mono">
-                L1: ₦{officialOpening.toLocaleString('en-NG', { maximumFractionDigits: 0 })} • L2: ₦{cashOpening.toLocaleString('en-NG', { maximumFractionDigits: 0 })}
+                L1: {formatCustomerBalance(officialOpening, 0)} • L2: {formatCustomerBalance(cashOpening, 0)}
               </span>
             ) : (
               <span className="text-[10px] text-slate-400 block mt-1">
@@ -221,7 +222,7 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ custom
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
             <div className="flex items-center justify-between">
               <span className="text-[11px] font-medium text-slate-500 block">
-                Current Net Balance
+                Current Net Balance (+ Advance / - Debt)
               </span>
               {isTallied && (
                 <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1 py-0.5 rounded">
@@ -230,17 +231,13 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ custom
               )}
             </div>
             <div className="font-mono text-base font-semibold mt-0.5">
-              {bal > 0 ? (
-                <span className="text-rose-700">-₦{bal.toLocaleString('en-NG', { minimumFractionDigits: 2 })} (Debt)</span>
-              ) : bal < 0 ? (
-                <span className="text-emerald-700">+₦{Math.abs(bal).toLocaleString('en-NG', { minimumFractionDigits: 2 })} (Advance)</span>
-              ) : (
-                <span className="text-slate-600">₦0.00 (Cleared)</span>
-              )}
+              <span className={bal > 0 ? 'text-rose-700' : bal < 0 ? 'text-emerald-700' : 'text-slate-600'}>
+                {formatCustomerBalance(bal)} {bal > 0 ? '(Debt)' : bal < 0 ? '(Advance)' : '(Cleared)'}
+              </span>
             </div>
             {effectiveMode === 'ALL' ? (
               <span className="text-[10px] text-slate-500 block mt-1 font-mono">
-                L1 Debt: ₦{officialBal.toLocaleString('en-NG', { maximumFractionDigits: 0 })} • L2: ₦{cashBal.toLocaleString('en-NG', { maximumFractionDigits: 0 })}
+                L1: {formatCustomerBalance(officialBal, 0)} • L2: {formatCustomerBalance(cashBal, 0)}
               </span>
             ) : (
               <span className="text-[10px] text-slate-400 block mt-1">
@@ -261,7 +258,7 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ custom
                 <th className="p-2.5 font-medium">Description</th>
                 <th className="p-2.5 font-medium text-right text-rose-700">Debit / Debt (-)</th>
                 <th className="p-2.5 font-medium text-right text-emerald-700">Credit / Paid (+)</th>
-                <th className="p-2.5 font-medium text-right">Running Balance</th>
+                <th className="p-2.5 font-medium text-right">Running Balance (+ Advance / - Debt)</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 font-mono text-xs text-slate-700">
@@ -294,13 +291,9 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ custom
                       </td>
                       <td className="p-2.5 text-right font-semibold">
                         {entry.runningBalance !== undefined ? (
-                          entry.runningBalance > 0 ? (
-                            <span className="text-rose-700">-₦{entry.runningBalance.toLocaleString('en-NG', { minimumFractionDigits: 2 })}</span>
-                          ) : entry.runningBalance < 0 ? (
-                            <span className="text-emerald-700">+₦{Math.abs(entry.runningBalance).toLocaleString('en-NG', { minimumFractionDigits: 2 })}</span>
-                          ) : (
-                            <span className="text-slate-600">₦0.00</span>
-                          )
+                          <span className={entry.runningBalance > 0 ? 'text-rose-700' : entry.runningBalance < 0 ? 'text-emerald-700' : 'text-slate-600'}>
+                            {formatCustomerBalance(entry.runningBalance)}
+                          </span>
                         ) : '—'}
                       </td>
                     </tr>

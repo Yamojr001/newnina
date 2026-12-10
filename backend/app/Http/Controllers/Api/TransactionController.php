@@ -179,6 +179,32 @@ class TransactionController extends Controller
                     'recorded_by_name' => $user->name ?? 'Admin',
                 ]);
 
+                $coverProduct = Product::query()
+                    ->where('parent_product_id', $product->id)
+                    ->lockForUpdate()
+                    ->first();
+                if ($coverProduct) {
+                    if ($channel === 'official') {
+                        $coverProduct->official_stock -= $qty;
+                        $coverStockAfter = (float) $coverProduct->official_stock;
+                    } else {
+                        $coverProduct->cash_stock -= $qty;
+                        $coverStockAfter = (float) $coverProduct->cash_stock;
+                    }
+                    $coverProduct->save();
+
+                    InventoryRecord::create([
+                        'channel' => $channel,
+                        'product_id' => $coverProduct->id,
+                        'type' => 'STOCK_OUT',
+                        'quantity_change' => -$qty,
+                        'quantity_after' => $coverStockAfter,
+                        'reason' => "POS Sale: {$receiptNo} (cover for {$product->sku})",
+                        'recorded_by_user_id' => $user->id ?? null,
+                        'recorded_by_name' => $user->name ?? 'Admin',
+                    ]);
+                }
+
                 // Sale Item
                 SaleItem::create([
                     'transaction_id' => $tx->id,

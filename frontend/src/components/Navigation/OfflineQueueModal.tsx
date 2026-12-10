@@ -52,8 +52,18 @@ export const OfflineQueueModal: React.FC<OfflineQueueModalProps> = ({ onClose })
   const removeSelected = () => {
     if (!selectedMutation) return;
     const currentIndex = offlineQueue.findIndex(item => item.client_mutation_id === selectedMutation.client_mutation_id);
+    if (!window.confirm(`Permanently delete this pending ${selectedMutation.entity_type.replaceAll('_', ' ')} change? It will not be sent to the server.`)) return;
     removeOfflineMutation(selectedMutation.client_mutation_id);
     setSelectedId(offlineQueue[currentIndex + 1]?.client_mutation_id ?? offlineQueue[currentIndex - 1]?.client_mutation_id ?? null);
+  };
+
+  const removePendingMutation = (clientMutationId: string, entityType: string) => {
+    if (!window.confirm(`Permanently delete this pending ${entityType.replaceAll('_', ' ')} change? It will not be sent to the server.`)) return;
+    const currentIndex = offlineQueue.findIndex(item => item.client_mutation_id === clientMutationId);
+    removeOfflineMutation(clientMutationId);
+    if (selectedId === clientMutationId) {
+      setSelectedId(offlineQueue[currentIndex + 1]?.client_mutation_id ?? offlineQueue[currentIndex - 1]?.client_mutation_id ?? null);
+    }
   };
 
   const handleClearAll = () => {
@@ -93,17 +103,27 @@ export const OfflineQueueModal: React.FC<OfflineQueueModalProps> = ({ onClose })
             ) : (
               <ul className="divide-y divide-slate-100">
                 {offlineQueue.map(item => (
-                  <li key={item.client_mutation_id}>
+                  <li key={item.client_mutation_id} className={`flex items-start gap-1 px-2 ${selectedId === item.client_mutation_id ? 'bg-sky-50' : ''}`}>
                     <button
                       type="button"
                       onClick={() => setSelectedId(item.client_mutation_id)}
-                      className={`w-full px-4 py-3 text-left hover:bg-slate-50 ${selectedId === item.client_mutation_id ? 'bg-sky-50' : ''}`}
+                      className="min-w-0 flex-1 px-2 py-3 text-left hover:bg-slate-50"
                     >
                       <span className="block text-xs font-bold uppercase text-slate-800">{item.entity_type.replaceAll('_', ' ')}</span>
                       <span className="mt-1 block text-[11px] text-slate-500">
                         {item.action} · {item.queued_at ? new Date(item.queued_at).toLocaleString() : 'Queued previously'}
                       </span>
                       {item.last_error && <span className="mt-1 block text-[11px] text-rose-700">Sync failed: {item.last_error}</span>}
+                    </button>
+                    <button
+                      type="button"
+                      onClick={() => removePendingMutation(item.client_mutation_id, item.entity_type)}
+                      disabled={isSyncingOfflineQueue}
+                      className="mt-2 rounded border border-rose-200 px-2 py-1 text-[10px] font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50"
+                      aria-label={`Delete pending ${item.entity_type.replaceAll('_', ' ')} work`}
+                      title="Delete this pending change"
+                    >
+                      Delete
                     </button>
                   </li>
                 ))}
@@ -136,7 +156,7 @@ export const OfflineQueueModal: React.FC<OfflineQueueModalProps> = ({ onClose })
                 {editError && <p role="alert" className="text-xs text-rose-700">{editError}</p>}
                 <div className="flex flex-wrap justify-between gap-2">
                   <button type="button" onClick={removeSelected} disabled={isSyncingOfflineQueue} className="rounded border border-rose-300 px-3 py-2 text-xs font-semibold text-rose-700 hover:bg-rose-50 disabled:opacity-50">
-                    Discard selected
+                    Delete selected work
                   </button>
                   <button type="button" onClick={savePayload} disabled={isSyncingOfflineQueue} className="rounded bg-slate-800 px-3 py-2 text-xs font-semibold text-white hover:bg-slate-700 disabled:opacity-50">
                     Save payload

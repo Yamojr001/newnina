@@ -13,6 +13,7 @@ class Customer extends Model
         'name',
         'phone',
         'company',
+        'tin',
         'address',
         'official_opening_debt',
         'cash_opening_debt',

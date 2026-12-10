@@ -8,9 +8,12 @@ use App\Models\Product;
 use App\Models\Customer;
 use App\Models\SystemSetting;
 use App\Models\Transaction;
+use Illuminate\Foundation\Testing\RefreshDatabase;
 
 class DualSystemEngineTest extends TestCase
 {
+    use RefreshDatabase;
+
     protected User $adminUser;
     protected Product $testProduct;
     protected Customer $testCustomer;
@@ -224,5 +227,144 @@ class DualSystemEngineTest extends TestCase
 
         $successResponse->assertStatus(200);
         $this->assertEquals(25000, (float) $this->testCustomer->fresh()->official_opening_debt);
+    }
+
+    public function test_sale_deducts_one_cover_per_parent_item_and_allows_cover_stock_below_zero(): void
+    {
+        $parent = Product::create([
+            'sku' => 'COVER-PARENT-' . uniqid(),
+            'name' => 'Cover Test Parent',
+            'official_price' => 100,
+            'cash_price' => 100,
+            'official_stock' => 10,
+            'cash_stock' => 20,
+            'is_active' => true,
+        ]);
+        $cover = Product::create([
+            'sku' => 'COVER-ITEM-' . uniqid(),
+            'name' => 'Cover Test Item',
+            'official_price' => 0,
+            'cash_price' => 0,
+            'official_stock' => 2,
+            'cash_stock' => 5,
+            'is_cover' => true,
+            'parent_product_id' => $parent->id,
+            'is_active' => true,
+        ]);
+
+        $response = $this->actingAs($this->adminUser)->postJson('/api/official/transactions', [
+            'customer_name' => 'Cover Test Customer',
+            'date' => now()->toDateString(),
+            'subtotal' => 400,
+            'payable_amount' => 400,
+            'amount_paid' => 400,
+            'payment_method' => 'BANK',
+            'items' => [[
+                'product_id' => $parent->id,
+                'quantity' => 4,
+                'unit_price' => 100,
+            ]],
+        ]);
+
+        $response->assertStatus(201);
+        $this->assertEquals(6, (float) $parent->fresh()->official_stock);
+        $this->assertEquals(-2, (float) $cover->fresh()->official_stock);
+        $this->assertEquals(5, (float) $cover->fresh()->cash_stock);
+        $this->assertDatabaseHas('inventory_records', [
+            'product_id' => $cover->id,
+            'channel' => 'official',
+            'quantity_change' => -4,
+            'quantity_after' => -2,
+        ]);
+    }
+
+    public function test_product_edit_can_mark_a_cover_and_set_its_stock(): void
+    {
+        $parent = Product::create([
+            'sku' => 'EDIT-COVER-PARENT-' . uniqid(),
+            'name' => 'Edit Cover Parent',
+            'official_price' => 100,
+            'cash_price' => 100,
+            'official_stock' => 10,
+            'cash_stock' => 10,
+            'is_active' => true,
+        ]);
+        $cover = Product::create([
+            'sku' => 'EDIT-COVER-ITEM-' . uniqid(),
+            'name' => 'Edit Cover Item',
+            'official_price' => 0,
+            'cash_price' => 0,
+            'official_stock' => 1,
+            'cash_stock' => 2,
+            'is_active' => true,
+        ]);
+
+        $this->actingAs($this->adminUser)
+            ->putJson("/api/official/products/{$cover->id}", [
+                'name' => $cover->name,
+                'is_cover' => true,
+                'parent_product_id' => $parent->id,
+                'official_stock' => 8,
+            ])
+            ->assertOk()
+            ->assertJsonPath('is_cover', true)
+            ->assertJsonPath('parent_product_id', $parent->id);
+
+        $this->assertEquals(8, (float) $cover->fresh()->official_stock);
+        $this->assertEquals(2, (float) $cover->fresh()->cash_stock);
+        $this->assertDatabaseHas('inventory_records', [
+            'product_id' => $cover->id,
+            'channel' => 'official',
+            'quantity_change' => 7,
+            'quantity_after' => 8,
+        ]);
+    }
+
+    public function test_bulk_price_updates_are_atomic_and_only_apply_to_priced_products(): void
+    {
+        $priced = Product::create([
+            'sku' => 'BULK-PRICED-' . uniqid(),
+            'name' => 'Bulk Price Test Item',
+            'official_price' => 100,
+            'cash_price' => 100,
+            'is_active' => true,
+        ]);
+        $unpriced = Product::create([
+            'sku' => 'BULK-UNPRICED-' . uniqid(),
+            'name' => 'Bulk Unpriced Test Item',
+            'official_price' => 0,
+            'cash_price' => 0,
+            'is_active' => true,
+        ]);
+
+        $this->actingAs($this->adminUser)->postJson('/api/official/products/bulk-prices', [
+            'updates' => [
+                ['product_id' => $priced->id, 'price' => 110],
+                ['product_id' => $unpriced->id, 'price' => 50],
+            ],
+        ])->assertStatus(422);
+        $this->assertEquals(100, (float) $priced->fresh()->official_price);
+
+        $this->actingAs($this->adminUser)->postJson('/api/official/products/bulk-prices', [
+            'updates' => [
+                ['product_id' => $priced->id, 'price' => 110],
+            ],
+        ])->assertOk()->assertJson(['updated_count' => 1]);
+        $this->assertEquals(110, (float) $priced->fresh()->official_price);
+        $this->assertEquals(110, (float) $priced->fresh()->cash_price);
+
+        $this->actingAs($this->adminUser)->postJson('/api/sync/process', [
+            'mutations' => [[
+                'client_mutation_id' => '123e4567-e89b-12d3-a456-426614174000',
+                'entity_type' => 'product_prices',
+                'action' => 'update',
+                'payload' => [
+                    'updates' => [
+                        ['product_id' => $priced->id, 'price' => 121],
+                    ],
+                ],
+            ]],
+        ])->assertOk()->assertJsonPath('results.0.status', 'PROCESSED');
+        $this->assertEquals(121, (float) $priced->fresh()->cash_price);
     }
 }

@@ -56,6 +56,7 @@ export interface Customer {
   id: string;
   name: string;
   company?: string;
+  tin?: string | null;
   phone: string;
   email?: string;
   address?: string;
@@ -162,6 +163,8 @@ export interface Product {
   official_stock?: number;
   cash_stock?: number;
   total_stock?: number;
+  is_cover?: boolean;
+  parent_product_id?: string | number | null;
   reorderPoint: number;
   location: string;
   isDeleted?: boolean;

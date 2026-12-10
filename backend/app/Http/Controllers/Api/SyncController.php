@@ -16,7 +16,7 @@ class SyncController extends Controller
         $request->validate([
             'mutations' => 'required|array|max:100',
             'mutations.*.client_mutation_id' => 'required|uuid',
-            'mutations.*.entity_type' => 'required|string|in:transaction,customer_payment,production_batch,inventory_adjustment,customer,product,add_debt,expense',
+            'mutations.*.entity_type' => 'required|string|in:transaction,customer_payment,production_batch,inventory_adjustment,customer,product,product_prices,add_debt,expense',
             'mutations.*.action' => 'required|string|in:create,update,delete',
             'mutations.*.payload' => 'required|array',
         ]);
@@ -71,6 +71,7 @@ class SyncController extends Controller
                     'client_mutation_id' => $mutationId,
                     'status' => 'ALREADY_PROCESSED',
                     'processed_at' => $existing->processed_at,
+                    'result' => $existingResult,
                 ];
                 continue;
             }
@@ -99,6 +100,14 @@ class SyncController extends Controller
                 } elseif ($entityType === 'production_batch' && $action === 'create') {
                     $payload['product_id'] = $resolveId($payload['product_id'] ?? null);
                     $response = app(ProductionController::class)->recordBatch($makeRequest($payload));
+                    $batchData = $response instanceof JsonResponse ? $response->getData()->batch ?? null : null;
+                    if ($batchData && isset($batchData->id)) {
+                        $mutationResult = [
+                            'id' => $batchData->id,
+                            'batch_no' => $batchData->batch_no ?? null,
+                            'temp_batch_id' => $payload['temp_batch_id'] ?? null,
+                        ];
+                    }
                 } elseif ($entityType === 'inventory_adjustment' && $action === 'create') {
                     $payload['product_id'] = $resolveId($payload['product_id'] ?? null);
                     $response = app(InventoryController::class)->adjustStock($makeRequest($payload));
@@ -106,6 +115,7 @@ class SyncController extends Controller
                     if (!$user->hasPermission('manage_products')) {
                         throw new \Illuminate\Auth\Access\AuthorizationException('Forbidden: Insufficient permissions to manage products.');
                     }
+                    $payload['parent_product_id'] = $resolveId($payload['parent_product_id'] ?? null);
                     $response = app(ProductController::class)->store($makeRequest($payload));
                     $createdProduct = $response->getData();
                     if ($createdProduct && isset($createdProduct->id)) {
@@ -116,9 +126,18 @@ class SyncController extends Controller
                         }
                     }
                 } elseif ($entityType === 'product' && $action === 'update') {
+                    if (isset($payload['data']['parent_product_id'])) {
+                        $payload['data']['parent_product_id'] = $resolveId($payload['data']['parent_product_id']);
+                    }
+                    $productRequest = $makeRequest($payload['data'] ?? []);
+                    $productRequest->attributes->set('channel', $payload['channel'] ?? $channel);
                     $response = app(ProductController::class)->update(
-                        $makeRequest($payload['data'] ?? []),
+                        $productRequest,
                         $payload['id'] ?? ''
+                    );
+                } elseif ($entityType === 'product_prices' && $action === 'update') {
+                    $response = app(ProductController::class)->bulkUpdatePrices(
+                        $makeRequest($payload)
                     );
                 } elseif ($entityType === 'product' && $action === 'delete') {
                     $response = app(ProductController::class)->destroy(
@@ -183,6 +202,7 @@ class SyncController extends Controller
                 $results[] = [
                     'client_mutation_id' => $mutationId,
                     'status' => 'PROCESSED',
+                    'result' => $mutationResult,
                 ];
             } catch (\Throwable $e) {
                 DB::rollBack();

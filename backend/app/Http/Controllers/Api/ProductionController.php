@@ -23,7 +23,9 @@ class ProductionController extends Controller
             $query->where('channel', $channel);
         }
 
-        return response()->json($query->take(100)->get());
+        $limit = min(max($request->integer('limit', 1000), 1), 5000);
+
+        return response()->json($query->limit($limit)->get());
     }
 
     public function recordBatch(Request $request): JsonResponse

@@ -1,7 +1,8 @@
-import React, { useState } from 'react';
+import React, { useEffect, useState } from 'react';
 import { Customer } from '../../types';
 import { useERP } from '../../context/ERPContext';
 import { Lock, WarningTriangle, Check, Key } from 'iconoir-react';
+import { formatCustomerBalance } from '../../utils/customerBalance';
 
 interface AlterBalanceModalProps {
   customer: Customer | null;
@@ -26,11 +27,15 @@ export const AlterBalanceModal: React.FC<AlterBalanceModalProps> = ({ customer, 
     ? (customer?.official_opening_debt ?? customer?.openingDebt ?? 0)
     : (customer?.cash_opening_debt ?? 0);
 
-  const [newOpeningDebt, setNewOpeningDebt] = useState<string>(String(initialOpening));
+  const [newNetBalance, setNewNetBalance] = useState<string>(String(-initialOpening));
   const [reason, setReason] = useState<string>('');
   const [isSubmitting, setIsSubmitting] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
   const [successMsg, setSuccessMsg] = useState<string | null>(null);
+
+  useEffect(() => {
+    setNewNetBalance(String(-initialOpening));
+  }, [customer?.id, channel, initialOpening]);
 
   if (isOpen === false || !customer) return null;
 
@@ -47,13 +52,13 @@ export const AlterBalanceModal: React.FC<AlterBalanceModalProps> = ({ customer, 
   const currentCashDebt = customer.cash_opening_debt ?? 0;
   const targetCurrentDebt = activeChannel === 'official' ? currentOfficialDebt : currentCashDebt;
 
-  const parsedNewDebt = parseFloat(newOpeningDebt) || 0;
+  const parsedNewDebt = -(parseFloat(newNetBalance) || 0);
   const debtDifference = parsedNewDebt - targetCurrentDebt;
 
   const handleChannelChange = (newChan: 'official' | 'cash') => {
     setChannel(newChan);
     const debtVal = newChan === 'official' ? currentOfficialDebt : currentCashDebt;
-    setNewOpeningDebt(String(debtVal));
+    setNewNetBalance(String(-debtVal));
     setErrorMsg(null);
   };
 
@@ -121,7 +126,7 @@ export const AlterBalanceModal: React.FC<AlterBalanceModalProps> = ({ customer, 
             >
               <span>Ledger 1</span>
               <span className="font-mono text-[11px] text-slate-600">
-                ₦{currentOfficialDebt.toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+                {formatCustomerBalance(currentOfficialDebt)}
               </span>
             </button>
 
@@ -136,7 +141,7 @@ export const AlterBalanceModal: React.FC<AlterBalanceModalProps> = ({ customer, 
             >
               <span>Ledger 2</span>
               <span className="font-mono text-[11px] text-slate-600">
-                ₦{currentCashDebt.toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+                {formatCustomerBalance(currentCashDebt)}
               </span>
             </button>
           </div>
@@ -174,24 +179,24 @@ export const AlterBalanceModal: React.FC<AlterBalanceModalProps> = ({ customer, 
         <form onSubmit={handleSubmit} className="space-y-4">
           <div className="space-y-1">
             <label className="text-xs font-medium text-slate-700 block">
-              New Opening Balance / Debt (₦)
+              New Net Balance (+ Advance / - Debt)
             </label>
             <input
               type="number"
               step="any"
               disabled={!canEdit || isSubmitting}
-              value={newOpeningDebt}
-              onChange={(e) => setNewOpeningDebt(e.target.value)}
+              value={newNetBalance}
+              onChange={(e) => setNewNetBalance(e.target.value)}
               className="w-full bg-slate-50 border border-slate-200 rounded py-2 px-3 text-xs font-mono font-medium text-slate-900 focus:outline-none focus:border-slate-400 disabled:opacity-50 disabled:bg-slate-100"
-              placeholder="0.00"
+              placeholder="-1000 for debt, +1000 for advance"
               required
             />
             {debtDifference !== 0 && (
               <p className="text-[11px] font-mono mt-1 text-slate-500">
-                Adjustment: {debtDifference > 0 ? (
-                  <span className="text-rose-700 font-semibold">+₦{debtDifference.toLocaleString('en-NG', { minimumFractionDigits: 2 })} (Debt Increase)</span>
+                {debtDifference > 0 ? (
+                  <span className="text-rose-700 font-semibold">Debt will increase by ₦{debtDifference.toLocaleString('en-NG', { minimumFractionDigits: 2 })}.</span>
                 ) : (
-                  <span className="text-emerald-700 font-semibold">-₦{Math.abs(debtDifference).toLocaleString('en-NG', { minimumFractionDigits: 2 })} (Debt Decrease)</span>
+                  <span className="text-emerald-700 font-semibold">Debt will decrease or advance will increase by ₦{Math.abs(debtDifference).toLocaleString('en-NG', { minimumFractionDigits: 2 })}.</span>
                 )}
               </p>
             )}

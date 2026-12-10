@@ -19,6 +19,7 @@ export const PrintPriceListModal: React.FC<PrintPriceListModalProps> = ({ isOpen
   const [search, setSearch] = useState('');
   const [selectedCategory, setSelectedCategory] = useState('ALL');
   const [showStock, setShowStock] = useState(true);
+  const [showStockValuation, setShowStockValuation] = useState(currentUser?.role === 'admin');
 
   // Extract distinct categories
   const categories = useMemo(() => {
@@ -41,6 +42,18 @@ export const PrintPriceListModal: React.FC<PrintPriceListModalProps> = ({ isOpen
     return p.official_price !== undefined ? p.official_price : p.unitPrice;
   };
 
+  const getStockValuation = (p: Product) => {
+    if (isMerged) {
+      const officialStock = Math.max(0, Number(p.official_stock ?? p.stockQuantity) || 0);
+      const cashStock = Math.max(0, Number(p.cash_stock) || 0);
+      const officialPrice = Number(p.official_price ?? p.unitPrice) || 0;
+      const cashPrice = Number(p.cash_price ?? p.unitPrice) || 0;
+      return officialStock * officialPrice + cashStock * cashPrice;
+    }
+
+    return Math.max(0, getStock(p)) * (Number(getPrice(p)) || 0);
+  };
+
   // Filtered and sorted products
   const filteredProducts = useMemo(() => {
     return products
@@ -56,6 +69,10 @@ export const PrintPriceListModal: React.FC<PrintPriceListModalProps> = ({ isOpen
       })
       .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }));
   }, [products, search, selectedCategory]);
+  const totalFilteredStockValue = useMemo(
+    () => filteredProducts.reduce((total, product) => total + getStockValuation(product), 0),
+    [filteredProducts, isOfficial, isCash, isMerged]
+  );
 
   if (!isOpen) return null;
 
@@ -112,6 +129,9 @@ export const PrintPriceListModal: React.FC<PrintPriceListModalProps> = ({ isOpen
           tfoot {
             display: table-footer-group;
           }
+          tfoot.stock-valuation-total {
+            display: table-row-group !important;
+          }
         }
       `}</style>
 
@@ -123,7 +143,7 @@ export const PrintPriceListModal: React.FC<PrintPriceListModalProps> = ({ isOpen
               <Printer className="w-4 h-4" />
             </div>
             <div>
-              <h2 className="text-sm font-bold text-slate-900">Print Product & Price List</h2>
+              <h2 className="text-sm font-bold text-slate-900">{showStockValuation ? 'Print Stock Valuation Report' : 'Print Product & Price List'}</h2>
               <p className="text-[11px] text-slate-500 font-mono">
                 {filteredProducts.length} items ready for printing
               </p>
@@ -169,13 +189,28 @@ export const PrintPriceListModal: React.FC<PrintPriceListModalProps> = ({ isOpen
               <span>Include Stock</span>
             </label>
 
+            {currentUser?.role === 'admin' && (
+              <label className="flex items-center gap-1.5 text-xs text-indigo-900 font-medium cursor-pointer bg-white px-2.5 py-1.5 border border-indigo-200 rounded">
+                <input
+                  type="checkbox"
+                  checked={showStockValuation}
+                  onChange={(e) => {
+                    setShowStockValuation(e.target.checked);
+                    if (e.target.checked) setShowStock(true);
+                  }}
+                  className="rounded border-indigo-300 text-indigo-900 focus:ring-0"
+                />
+                <span>Stock Valuation (selling price)</span>
+              </label>
+            )}
+
             {/* Print Action Button */}
             <button
               onClick={handlePrint}
               className="px-4 py-1.5 bg-slate-900 hover:bg-slate-800 text-white font-semibold text-xs rounded flex items-center gap-1.5 transition-colors cursor-pointer shadow-xs"
             >
               <Printer className="w-3.5 h-3.5" />
-              <span>Print Catalog</span>
+              <span>{showStockValuation ? 'Print Valuation' : 'Print Catalog'}</span>
             </button>
 
             {/* Close */}
@@ -214,7 +249,9 @@ export const PrintPriceListModal: React.FC<PrintPriceListModalProps> = ({ isOpen
 
               <div className="text-right sm:text-right space-y-1">
                 <span className="inline-block px-3 py-1 bg-slate-900 text-white font-bold text-xs uppercase tracking-wider rounded-xs">
-                  {isOfficial ? 'OFFICIAL PRICE LIST' : isMerged ? 'MASTER CATALOG & PRICE LIST' : 'PRODUCT PRICE LIST'}
+                  {showStockValuation
+                    ? 'STOCK VALUATION REPORT'
+                    : isOfficial ? 'OFFICIAL PRICE LIST' : isMerged ? 'MASTER CATALOG & PRICE LIST' : 'PRODUCT PRICE LIST'}
                 </span>
                 <p className="text-[11px] text-slate-500 font-mono mt-1">
                   Date: {currentDateStr} • {currentTimeStr}
@@ -235,6 +272,12 @@ export const PrintPriceListModal: React.FC<PrintPriceListModalProps> = ({ isOpen
                 <span>Total Items Listed: </span>
                 <span className="font-bold text-slate-900">{filteredProducts.length} Items</span>
               </div>
+              {showStockValuation && (
+                <div>
+                  <span>Valuation Basis: </span>
+                  <span className="font-bold text-slate-900">Remaining stock × selling price</span>
+                </div>
+              )}
             </div>
 
             {/* Price List Table */}
@@ -258,12 +301,15 @@ export const PrintPriceListModal: React.FC<PrintPriceListModalProps> = ({ isOpen
                     {showStock && (
                       <th className="py-2.5 px-3 text-right w-24">Available Stock</th>
                     )}
+                    {showStockValuation && (
+                      <th className="py-2.5 px-3 text-right w-32">Stock Value at Selling Price (₦)</th>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-slate-200 font-sans text-xs">
                   {filteredProducts.length === 0 ? (
                     <tr>
-                      <td colSpan={isMerged ? (showStock ? 8 : 7) : (showStock ? 7 : 6)} className="p-8 text-center text-slate-400 italic">
+                      <td colSpan={(isMerged ? (showStock ? 8 : 7) : (showStock ? 7 : 6)) + (showStockValuation ? 1 : 0)} className="p-8 text-center text-slate-400 italic">
                         No product items found matching the selected filter.
                       </td>
                     </tr>
@@ -308,11 +354,31 @@ export const PrintPriceListModal: React.FC<PrintPriceListModalProps> = ({ isOpen
                               {stockVal.toLocaleString()}
                             </td>
                           )}
+                          {showStockValuation && (
+                            <td className="py-2 px-3 text-right font-mono font-semibold text-indigo-900">
+                              ₦{getStockValuation(p).toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+                            </td>
+                          )}
                         </tr>
                       );
                     })
                   )}
                 </tbody>
+                {showStockValuation && filteredProducts.length > 0 && (
+                  <tfoot className="stock-valuation-total">
+                    <tr className="border-t-2 border-slate-800 bg-indigo-50 font-bold text-indigo-950">
+                      <td
+                        colSpan={(isMerged ? (showStock ? 8 : 7) : (showStock ? 7 : 6))}
+                        className="py-3 px-3 text-right uppercase tracking-wide"
+                      >
+                        Cumulative remaining stock value (selling price)
+                      </td>
+                      <td className="py-3 px-3 text-right font-mono">
+                        ₦{totalFilteredStockValue.toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+                      </td>
+                    </tr>
+                  </tfoot>
+                )}
               </table>
             </div>
 

@@ -4,7 +4,7 @@ import { Printer, ArrowLeft, Trash } from 'iconoir-react';
 import { NinaBrandLogo } from '../Common/NinaBrandLogo';
 
 export const ReceiptModal: React.FC = () => {
-  const { viewReceipt, closeReceipt, deleteSale, requestAdminAuth, customers, currentUser } = useERP();
+  const { viewReceipt, closeReceipt, deleteSale, requestAdminAuth, customers } = useERP();
 
   if (!viewReceipt) return null;
 
@@ -22,7 +22,8 @@ export const ReceiptModal: React.FC = () => {
     (viewReceipt.customerId && c.id === viewReceipt.customerId) ||
     (c.name && viewReceipt.customerName && c.name.toLowerCase() === viewReceipt.customerName.toLowerCase())
   );
-  const accNo = matchingCustomer?.phone || viewReceipt.customerId || viewReceipt.vatNumber || '4001802';
+  const accNo = matchingCustomer?.phone || viewReceipt.customerId || '4001802';
+  const customerTin = matchingCustomer?.tin || viewReceipt.vatNumber || '—';
 
   const firstItemWithDiscount = viewReceipt.items.find(i => typeof i.discountPercent === 'number' && i.discountPercent > 0);
   const invoiceDiscPct = firstItemWithDiscount?.discountPercent !== undefined
@@ -229,11 +230,11 @@ export const ReceiptModal: React.FC = () => {
               </div>
             </div>
 
-            {/* Row 4: User */}
+            {/* Row 4: Customer TIN */}
             <div className="flex items-end">
-              <span className="font-bold text-slate-900 w-20 shrink-0 text-sm">User :</span>
+              <span className="font-bold text-slate-900 w-20 shrink-0 text-sm">TIN :</span>
               <span className="flex-1 font-mono-data font-semibold text-sm text-slate-900 px-2 pb-0.5 border-b border-slate-400">
-                {viewReceipt.cashierName || currentUser.name || ''}
+                {customerTin}
               </span>
             </div>
           </div>

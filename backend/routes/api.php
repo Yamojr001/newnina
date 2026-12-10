@@ -57,6 +57,7 @@ Route::middleware(['auth:sanctum'])->group(function () {
             ->middleware('permission:manage_products');
         Route::put('/products/{id}', [ProductController::class, 'update']);
         Route::patch('/products/{id}', [ProductController::class, 'update']);
+        Route::post('/products/bulk-prices', [ProductController::class, 'bulkUpdatePrices']);
         Route::delete('/products/{id}', [ProductController::class, 'destroy'])
             ->middleware('role:admin|general_manager');
 

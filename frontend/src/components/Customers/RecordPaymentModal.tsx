@@ -1,6 +1,7 @@
 import React, { useState, useEffect } from 'react';
 import { useERP } from '../../context/ERPContext';
 import { NIGERIAN_BANKS } from './NigerianBanks';
+import { formatCustomerBalance } from '../../utils/customerBalance';
 
 interface RecordPaymentModalProps {
   isOpen: boolean;
@@ -83,15 +84,11 @@ export const RecordPaymentModal: React.FC<RecordPaymentModalProps> = ({
             <span className="font-semibold text-slate-900">{customer.name}</span>
           </div>
           <div className="flex justify-between items-center">
-            <span className="text-slate-500">Current Balance:</span>
-            <span className="font-mono font-medium">
-              {currentBalance > 0 ? (
-                <span className="text-rose-700 font-bold">-₦{currentBalance.toLocaleString()} (Owes Debt)</span>
-              ) : currentBalance < 0 ? (
-                <span className="text-emerald-700 font-bold">+₦{Math.abs(currentBalance).toLocaleString()} (In Credit Deposit)</span>
-              ) : (
-                <span className="text-slate-500">₦0.00 (Cleared)</span>
-              )}
+            <span className="text-slate-500">Current Balance (+ Advance / - Debt):</span>
+            <span className={`font-mono font-bold ${
+              currentBalance > 0 ? 'text-rose-700' : currentBalance < 0 ? 'text-emerald-700' : 'text-slate-500'
+            }`}>
+              {formatCustomerBalance(currentBalance)} {currentBalance > 0 ? '(Owes Debt)' : currentBalance < 0 ? '(Advance)' : '(Cleared)'}
             </span>
           </div>
         </div>

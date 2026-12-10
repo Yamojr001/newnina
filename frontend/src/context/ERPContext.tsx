@@ -61,6 +61,7 @@ export type ViewTab =
   | 'inventory' 
   | 'products' 
   | 'price_list'
+  | 'price_increase'
   | 'expenses' 
   | 'reports' 
   | 'users' 
@@ -160,6 +161,7 @@ interface ERPContextType {
   updateCartItemPrice: (index: number, newUnitPrice: number) => void;
   updateCartItemQty: (index: number, newQty: number) => void;
   setProductPrice: (productId: string, price: number) => Promise<void>;
+  increaseProductPrices: (updates: Array<{ productId: string; price: number }>, percentage: number) => Promise<'synced' | 'queued'>;
   removeFromCart: (index: number) => void;
   clearCart: () => void;
   paymentMethod: 'CASH' | 'BANK' | 'CREDIT';
@@ -180,7 +182,7 @@ interface ERPContextType {
     line?: string;
     date?: string;
     channel?: 'OFFICIAL' | 'CASH';
-  }) => void | Promise<void>;
+  }) => Promise<'synced' | 'queued'>;
   transferProduction: (data: {
     productId: string;
     fromChannel: 'OFFICIAL' | 'CASH';
@@ -193,7 +195,7 @@ interface ERPContextType {
 
   // Product Management
   addProduct: (newProduct: Omit<Product, 'id'>) => Product;
-  updateProduct: (product: Product) => void;
+  updateProduct: (product: Product) => Promise<'synced' | 'queued'>;
   deleteProduct: (productId: string) => void;
 
   // Inventory Management
@@ -962,7 +964,12 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     setIsSyncingOfflineQueue(true);
     setOfflineSyncError(null);
     try {
-      const results: Array<{ client_mutation_id: string; status: string; error?: unknown }> = [];
+      const results: Array<{
+        client_mutation_id: string;
+        status: string;
+        error?: unknown;
+        result?: { id?: number | string; batch_no?: string; temp_batch_id?: string } | null;
+      }> = [];
       for (let index = 0; index < queue.length; index += 100) {
         const res = await apiClient.syncOfflineMutations(queue.slice(index, index + 100));
         if (!res || !Array.isArray(res.results)) {
@@ -977,6 +984,34 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
           .filter(result => result.status === 'PROCESSED' || result.status === 'ALREADY_PROCESSED')
           .map(result => result.client_mutation_id)
       );
+      const productionBatchResults = queue
+        .filter(item => item.entity_type === 'production_batch' && item.action === 'create')
+        .map(item => {
+          const result = resultById.get(item.client_mutation_id)?.result;
+          return result?.id && result.temp_batch_id
+            ? { tempId: result.temp_batch_id, id: String(result.id), batchNo: result.batch_no }
+            : null;
+        })
+        .filter((result): result is { tempId: string; id: string; batchNo: string | undefined } => result !== null);
+      if (productionBatchResults.length > 0) {
+        setProductionBatches(previous => {
+          const mappings = new Map(productionBatchResults.map(result => [result.tempId, result]));
+          const updated = previous.map(batch => {
+            const mapping = mappings.get(batch.id);
+            return mapping ? {
+              ...batch,
+              id: mapping.id,
+              batchNo: mapping.batchNo || batch.batchNo,
+            } : batch;
+          });
+          try {
+            localStorage.setItem('nina_production_batches', JSON.stringify(updated));
+          } catch (error) {
+            console.warn('[ERPContext] Failed to persist synced production batches:', error);
+          }
+          return updated;
+        });
+      }
       const latestQueue: OfflineMutation[] = JSON.parse(localStorage.getItem('nina_offline_mutations') || '[]');
       const remaining = latestQueue
         .filter(item => !confirmedSyncedIds.has(item.client_mutation_id))
@@ -1107,7 +1142,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
   const [cartItems, setCartItems] = useState<SaleCartItem[]>([]);
   const [paymentMethod, setPaymentMethod] = useState<'CASH' | 'BANK' | 'CREDIT'>('CASH');
   const [paymentChannel, setPaymentChannel] = useState<'CASH' | 'BANK'>('CASH');
-  const [settlementStatus, setSettlementStatus] = useState<'PAID' | 'DEBT'>('PAID');
+  const [settlementStatus, setSettlementStatus] = useState<'PAID' | 'DEBT'>('DEBT');
 
   // Reactively recompute cart item VAT & payables when payment channel or active manager mode changes
   useEffect(() => {
@@ -1383,6 +1418,8 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
           official_stock: parseFloat(p.official_stock) || 0,
           cash_stock: parseFloat(p.cash_stock) || 0,
           total_stock: parseFloat(p.total_stock) || ((parseFloat(p.official_stock) || 0) + (parseFloat(p.cash_stock) || 0)),
+          is_cover: Boolean(p.is_cover),
+          parent_product_id: p.parent_product_id ? String(p.parent_product_id) : null,
           unit: p.unit || 'dz',
           reorderPoint: parseFloat(p.reorder_level) || 10,
           location: p.location || 'Factory Store Bay A'
@@ -1396,6 +1433,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
           id: String(c.id),
           name: c.name,
           company: c.company || undefined,
+          tin: c.tin || undefined,
           phone: c.phone || 'N/A',
           email: c.email || undefined,
           address: c.address || undefined,
@@ -2033,6 +2071,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       temp_id: tempId,
       name: data.name,
       company: data.company,
+      tin: data.tin?.trim() || null,
       phone: data.phone,
       email: data.email,
       address: data.address,
@@ -2105,6 +2144,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     const customerData = {
       name: updatedCustomer.name,
       company: updatedCustomer.company,
+      tin: updatedCustomer.tin?.trim() || null,
       phone: updatedCustomer.phone,
       address: updatedCustomer.address,
       status: updatedCustomer.status,
@@ -2719,6 +2759,83 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     });
   };
 
+  const increaseProductPrices = async (
+    updates: Array<{ productId: string; price: number }>,
+    percentage: number
+  ): Promise<'synced' | 'queued'> => {
+    if (updates.length === 0) {
+      throw new Error('Select at least one priced product.');
+    }
+
+    const queuedCreateUpdates = updates.filter(update => !/^\d+$/.test(update.productId));
+    const persistentUpdates = updates.filter(update => /^\d+$/.test(update.productId));
+    const pendingCreates = new Map(
+      offlineQueue
+        .filter(item => item.entity_type === 'product' && item.action === 'create' && item.payload?.temp_id)
+        .map(item => [String(item.payload.temp_id), item])
+    );
+    if (queuedCreateUpdates.some(update => !pendingCreates.has(update.productId))) {
+      throw new Error('A selected local product is still being created. Wait for it to sync, then retry.');
+    }
+
+    let result: 'synced' | 'queued' = 'synced';
+    if (persistentUpdates.length > 0) {
+      const mutation: OfflineMutation = {
+        client_mutation_id: generateUUID(),
+        entity_type: 'product_prices',
+        action: 'update',
+        payload: {
+          updates: persistentUpdates.map(update => ({
+            product_id: Number(update.productId),
+            price: Number(update.price.toFixed(2)),
+          })),
+        },
+      };
+
+      try {
+        await apiClient.updateProductPrices(mutation.payload);
+      } catch (error) {
+        const retryable = isRetryableApiFailure(error);
+        queueIfBackendUnavailable(error, mutation);
+        if (!retryable) {
+          throw error;
+        }
+        result = 'queued';
+      }
+    }
+
+    queuedCreateUpdates.forEach(update => {
+      const pendingCreate = pendingCreates.get(update.productId);
+      if (!pendingCreate) return;
+      updateOfflineMutationPayload(pendingCreate.client_mutation_id, {
+        ...pendingCreate.payload,
+        official_price: Number(update.price.toFixed(2)),
+        cash_price: Number(update.price.toFixed(2)),
+      });
+    });
+    if (queuedCreateUpdates.length > 0) result = 'queued';
+
+    const newPrices = new Map(updates.map(update => [update.productId, Number(update.price.toFixed(2))]));
+    setProducts(previous => previous.map(product => {
+      const price = newPrices.get(String(product.id));
+      return price === undefined ? product : {
+        ...product,
+        unitPrice: price,
+        official_price: price,
+        cash_price: price,
+      };
+    }));
+
+    logAuditEvent({
+      action: 'BULK_PRICE_INCREASE',
+      category: 'PRODUCTS',
+      priority: 'HIGH',
+      details: `Increased selling prices by ${percentage}% for ${updates.length} selected priced product(s).`,
+    });
+
+    return result;
+  };
+
   const removeFromCart = (index: number) => {
     setCartItems(prev => prev.filter((_, i) => i !== index));
   };
@@ -2814,31 +2931,65 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       setLedgerEntries(prev => [ledgerEntry, ...prev]);
     }
 
-    // Deduct stock from products & inventory (allowing negative deficit stock)
-    setProducts(prev => prev.map(p => {
-      const soldItem = cartItems.find(item => item.productId === p.id || item.sku === p.sku);
-      if (soldItem) {
-        return {
-          ...p,
-          stockQuantity: p.stockQuantity - soldItem.qty
-        };
+    const stockDeductions = new Map<string, number>();
+    cartItems.forEach(item => {
+      const soldProduct = products.find(product => product.id === item.productId || product.sku === item.sku);
+      if (!soldProduct) return;
+
+      stockDeductions.set(
+        String(soldProduct.id),
+        (stockDeductions.get(String(soldProduct.id)) || 0) + item.qty
+      );
+      const cover = products.find(product =>
+        product.is_cover && String(product.parent_product_id) === String(soldProduct.id)
+      );
+      if (cover) {
+        stockDeductions.set(
+          String(cover.id),
+          (stockDeductions.get(String(cover.id)) || 0) + item.qty
+        );
       }
-      return p;
+    });
+
+    setProducts(prev => prev.map(product => {
+      const quantity = stockDeductions.get(String(product.id));
+      if (!quantity) return product;
+
+      const officialStock = Number(product.official_stock ?? (newTx.channel === 'OFFICIAL' ? product.stockQuantity : 0)) || 0;
+      const cashStock = Number(product.cash_stock ?? (newTx.channel === 'CASH' ? product.stockQuantity : 0)) || 0;
+      const nextOfficialStock = officialStock - (newTx.channel === 'OFFICIAL' ? quantity : 0);
+      const nextCashStock = cashStock - (newTx.channel === 'CASH' ? quantity : 0);
+      const totalStock = nextOfficialStock + nextCashStock;
+      const nextStockQuantity = systemScope === 'official'
+        ? nextOfficialStock
+        : systemScope === 'cash'
+          ? nextCashStock
+          : totalStock;
+
+      return {
+        ...product,
+        official_stock: nextOfficialStock,
+        cash_stock: nextCashStock,
+        total_stock: totalStock,
+        stockQuantity: nextStockQuantity,
+      };
     }));
 
     setInventory(prev => prev.map(inv => {
-      const soldItem = cartItems.find(item => item.productId === inv.id.replace('inv-', '') || item.sku === inv.sku);
-      if (soldItem) {
-        const newSold = inv.sold + soldItem.qty;
-        const newAvailable = (inv.openingStock + inv.produced) - newSold;
-        return {
-          ...inv,
-          sold: newSold,
-          available: newAvailable,
-          status: (newAvailable < 0 ? 'LOW STOCK' : (newAvailable === 0 ? 'OUT OF STOCK' : (newAvailable <= inv.minStock ? 'LOW STOCK' : 'NORMAL'))) as any
-        };
-      }
-      return inv;
+      const product = products.find(item =>
+        String(item.id) === inv.id.replace('inv-', '') || item.sku === inv.sku
+      );
+      const quantity = product ? stockDeductions.get(String(product.id)) : undefined;
+      if (!quantity) return inv;
+
+      const newSold = inv.sold + quantity;
+      const newAvailable = (inv.openingStock + inv.produced) - newSold;
+      return {
+        ...inv,
+        sold: newSold,
+        available: newAvailable,
+        status: (newAvailable < 0 ? 'LOW STOCK' : (newAvailable === 0 ? 'OUT OF STOCK' : (newAvailable <= inv.minStock ? 'LOW STOCK' : 'NORMAL'))) as any
+      };
     }));
 
     let receiptToShow = newTx;
@@ -3243,14 +3394,27 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     line?: string;
     date?: string;
     channel?: 'OFFICIAL' | 'CASH';
-  }) => {
+  }): Promise<'synced' | 'queued'> => {
     const product = products.find(p => p.id === data.productId || p.sku === data.productId);
     if (!product) {
-      alert('Selected product could not be found.');
-      return;
+      throw new Error('Selected product could not be found.');
     }
 
-    const batchChannel: 'OFFICIAL' | 'CASH' = data.channel || (systemScope === 'cash' ? 'CASH' : 'OFFICIAL');
+    if (systemScope === 'merged') {
+      throw new Error('Select Official or Cash before recording a production batch.');
+    }
+
+    const batchChannel: 'OFFICIAL' | 'CASH' = systemScope === 'cash' ? 'CASH' : 'OFFICIAL';
+    if (data.channel && data.channel !== batchChannel) {
+      throw new Error('Production can only be recorded in the active system.');
+    }
+    if (!/^\d+$/.test(String(product.id))) {
+      throw new Error('Wait for this product to sync to the backend before recording production.');
+    }
+    if (!Number.isFinite(data.quantityKg) || data.quantityKg <= 0) {
+      throw new Error('Production quantity must be greater than zero.');
+    }
+
     const now = new Date();
     const batchNo = `BT-${now.getFullYear()}-${Math.floor(100 + Math.random() * 900)}`;
     const effectiveDate = data.date || now.toISOString().split('T')[0];
@@ -3271,42 +3435,85 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       channel: batchChannel
     } as any;
 
+    const parsedProdId = Number(product.id);
+    const mutationPayload = {
+      product_id: parsedProdId,
+      quantity: data.quantityKg,
+      cost_per_unit_naira: data.costPerUnitNaira,
+      supervisor_name: data.supervisorName || currentUser.name,
+      remarks: data.remarks,
+      date: effectiveDate
+    };
+
+    let result: 'synced' | 'queued' = 'synced';
+    let persistedBatch: any;
+    try {
+      const res = await apiClient.recordProductionBatch({
+        productId: mutationPayload.product_id,
+        quantityKg: mutationPayload.quantity,
+        costPerUnitNaira: mutationPayload.cost_per_unit_naira,
+        supervisorName: mutationPayload.supervisor_name,
+        remarks: mutationPayload.remarks,
+        date: mutationPayload.date
+      });
+
+      persistedBatch = res?.batch;
+      if (!persistedBatch?.id) {
+        throw new Error('The backend did not confirm the production batch.');
+      }
+    } catch (err) {
+      console.warn('[ApiClient] Direct production batch request failed:', err);
+      const retryable = isRetryableApiFailure(err);
+      queueIfBackendUnavailable(err, {
+        client_mutation_id: generateUUID(),
+        entity_type: 'production_batch',
+        action: 'create',
+        payload: { ...mutationPayload, temp_batch_id: newBatch.id }
+      });
+      if (!retryable) {
+        throw err;
+      }
+      result = 'queued';
+    }
+
+    const savedBatch: ProductionBatch = persistedBatch ? {
+      ...newBatch,
+      id: String(persistedBatch.id),
+      batchNo: persistedBatch.batch_no || newBatch.batchNo,
+    } : newBatch;
+
     setProductionBatches(prev => {
-      const next = [newBatch, ...prev];
+      const next = [savedBatch, ...prev.filter(batch =>
+        batch.id !== savedBatch.id && batch.batchNo !== savedBatch.batchNo
+      )];
       try {
         localStorage.setItem('nina_production_batches', JSON.stringify(next));
-      } catch (e) {
-        console.warn('[ERPContext] Failed to persist production batches:', e);
+      } catch (error) {
+        console.warn('[ERPContext] Failed to persist production batches:', error);
       }
       return next;
     });
 
-    logAuditEvent({
-      action: 'RECORD_BATCH',
-      category: 'PRODUCTION',
-      priority: 'MEDIUM',
-      details: `Recorded batch #${newBatch.batchNo} (${newBatch.productName}) [${batchChannel}] - Quantity: ${newBatch.quantityKg} pcs.`
-    });
-
-    // Automatically increase finished goods available stock strictly for the designated channel
     setProducts(prev => {
-      const next = prev.map(p => {
-        if (p.id !== product.id) return p;
-        const curOff = Number(p.official_stock) || 0;
-        const curCsh = Number(p.cash_stock) || 0;
-        const newOff = batchChannel === 'OFFICIAL' ? curOff + data.quantityKg : curOff;
-        const newCsh = batchChannel === 'CASH' ? curCsh + data.quantityKg : curCsh;
+      const next = prev.map(item => {
+        if (item.id !== product.id) return item;
+        const officialStock = Number(item.official_stock ?? (batchChannel === 'OFFICIAL' ? item.stockQuantity : 0)) || 0;
+        const cashStock = Number(item.cash_stock ?? (batchChannel === 'CASH' ? item.stockQuantity : 0)) || 0;
+        const newOff = batchChannel === 'OFFICIAL' ? officialStock + data.quantityKg : officialStock;
+        const newCsh = batchChannel === 'CASH' ? cashStock + data.quantityKg : cashStock;
         return {
-          ...p,
+          ...item,
           official_stock: newOff,
           cash_stock: newCsh,
           total_stock: newOff + newCsh,
-          stockQuantity: (systemScope === 'official' ? newOff : (systemScope === 'cash' ? newCsh : newOff + newCsh))
+          stockQuantity: batchChannel === 'OFFICIAL' ? newOff : newCsh,
         };
       });
       try {
         localStorage.setItem('nina_products', JSON.stringify(next));
-      } catch (e) {}
+      } catch (error) {
+        console.warn('[ERPContext] Failed to persist production stock:', error);
+      }
       return next;
     });
 
@@ -3346,54 +3553,20 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       }
       try {
         localStorage.setItem('nina_inventory', JSON.stringify(next));
-      } catch (e) {}
+      } catch (error) {
+        console.warn('[ERPContext] Failed to persist production inventory:', error);
+      }
       return next;
     });
 
-    const parsedProdId = isNaN(Number(product.id)) ? product.id : Number(product.id);
-    const mutationPayload = {
-      product_id: parsedProdId,
-      quantity: data.quantityKg,
-      cost_per_unit_naira: data.costPerUnitNaira,
-      supervisor_name: data.supervisorName || currentUser.name,
-      remarks: data.remarks,
-      date: effectiveDate
-    };
+    logAuditEvent({
+      action: 'RECORD_BATCH',
+      category: 'PRODUCTION',
+      priority: 'MEDIUM',
+      details: `${result === 'queued' ? 'Queued' : 'Recorded'} batch #${savedBatch.batchNo} (${savedBatch.productName}) [${batchChannel}] - Quantity: ${savedBatch.quantityKg} pcs.`
+    });
 
-    try {
-      const res = await apiClient.recordProductionBatch({
-        productId: mutationPayload.product_id,
-        quantityKg: mutationPayload.quantity,
-        costPerUnitNaira: mutationPayload.cost_per_unit_naira,
-        supervisorName: mutationPayload.supervisor_name,
-        remarks: mutationPayload.remarks,
-        date: mutationPayload.date
-      });
-
-      const persistedBatch = res?.batch;
-      if (!persistedBatch?.id) {
-        throw new Error('The backend did not confirm the production batch.');
-      }
-      setProductionBatches(prev => {
-        const updated = prev.map(b => b.id === newBatch.id ? {
-          ...b,
-          id: String(persistedBatch.id),
-          batchNo: persistedBatch.batch_no || b.batchNo
-        } : b);
-        try {
-          localStorage.setItem('nina_production_batches', JSON.stringify(updated));
-        } catch (e) {}
-        return updated;
-      });
-    } catch (err) {
-      console.warn('[ApiClient] Direct production batch request failed:', err);
-      queueIfBackendUnavailable(err, {
-        client_mutation_id: generateUUID(),
-        entity_type: 'production_batch',
-        action: 'create',
-        payload: mutationPayload
-      });
-    }
+    return result;
   };
 
   const transferProduction = async (data: {
@@ -3493,6 +3666,8 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       cost_price: Number(created.costPerUnit) || 0,
       official_stock: Number(created.official_stock ?? (systemScope === 'official' ? created.stockQuantity : 0)) || 0,
       cash_stock: Number(created.cash_stock ?? (systemScope === 'cash' ? created.stockQuantity : 0)) || 0,
+      is_cover: Boolean(created.is_cover),
+      parent_product_id: created.is_cover ? Number(created.parent_product_id) : null,
       temp_id: tempId,
     };
 
@@ -3523,7 +3698,8 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     return created;
   };
 
-  const updateProduct = (updatedP: Product) => {
+  const updateProduct = async (updatedP: Product): Promise<'synced' | 'queued'> => {
+    const originalProduct = products.find(product => product.id === updatedP.id);
     const sharedPrice = Number(updatedP.unitPrice) || 0;
     const synchronizedProduct = {
       ...updatedP,
@@ -3539,24 +3715,48 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       official_price: sharedPrice,
       cash_price: sharedPrice,
       cost_price: Number(synchronizedProduct.costPerUnit) || 0,
+      is_cover: Boolean(synchronizedProduct.is_cover),
+      parent_product_id: synchronizedProduct.is_cover ? Number(synchronizedProduct.parent_product_id) : null,
+      ...(systemScope === 'official' ? {
+        official_stock: Number(synchronizedProduct.official_stock ?? synchronizedProduct.stockQuantity) || 0,
+      } : {}),
+      ...(systemScope === 'cash' ? {
+        cash_stock: Number(synchronizedProduct.cash_stock ?? synchronizedProduct.stockQuantity) || 0,
+      } : {}),
+      ...(systemScope === 'merged' ? {
+        official_stock: Number(synchronizedProduct.official_stock) || 0,
+        cash_stock: Number(synchronizedProduct.cash_stock) || 0,
+      } : {}),
     };
     const pendingCreate = offlineQueue.find(item =>
       item.entity_type === 'product' &&
       item.action === 'create' &&
       item.payload?.temp_id === updatedP.id
     );
+    let result: 'synced' | 'queued' = 'synced';
     if (pendingCreate) {
       updateOfflineMutationPayload(pendingCreate.client_mutation_id, { ...pendingCreate.payload, ...payload });
+      result = 'queued';
     } else {
-      apiClient.updateProduct(updatedP.id, payload).catch(err => {
+      try {
+        await apiClient.updateProduct(updatedP.id, payload);
+      } catch (err) {
         console.warn('[ApiClient] Failed to update product API:', err);
+        const retryable = isRetryableApiFailure(err);
         queueIfBackendUnavailable(err, {
           client_mutation_id: generateUUID(),
           entity_type: 'product',
           action: 'update',
-          payload: { id: updatedP.id, data: payload },
+          payload: { id: updatedP.id, data: payload, channel: systemScope },
         });
-      });
+        if (!retryable) {
+          if (originalProduct) {
+            setProducts(prev => prev.map(product => product.id === updatedP.id ? originalProduct : product));
+          }
+          throw err;
+        }
+        result = 'queued';
+      }
     }
 
     logAuditEvent({
@@ -3565,6 +3765,8 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       priority: 'MEDIUM',
       details: `Updated product SKU "${updatedP.sku}" (${updatedP.name}) - Price: ₦${updatedP.unitPrice !== null && updatedP.unitPrice !== undefined ? updatedP.unitPrice.toLocaleString('en-NG') : '0.00'}, Stock: ${updatedP.stockQuantity}.`
     });
+
+    return result;
   };
 
   const deleteProduct = (productId: string) => {
@@ -4036,15 +4238,15 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     if (systemScope === 'official' || currentUserVatMode === 'VAT') {
       setPaymentChannel('BANK');
       setPaymentMethod('BANK');
-      setSettlementStatus('PAID');
+      setSettlementStatus('DEBT');
     } else if (systemScope === 'cash' || currentUserVatMode === 'NON_VAT') {
       setPaymentChannel('CASH');
       setPaymentMethod('CASH');
-      setSettlementStatus('PAID');
+      setSettlementStatus('DEBT');
     } else {
       setPaymentChannel('CASH');
       setPaymentMethod('CASH');
-      setSettlementStatus('PAID');
+      setSettlementStatus('DEBT');
     }
   }, [currentUserId, currentUserVatMode, systemScope]);
 
@@ -4485,6 +4687,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
         updateCartItemPrice,
         updateCartItemQty,
         setProductPrice,
+        increaseProductPrices,
         removeFromCart,
         clearCart,
         paymentMethod,

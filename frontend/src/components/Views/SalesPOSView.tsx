@@ -1,5 +1,6 @@
 import React, { useState, useEffect, useMemo } from 'react';
 import { useERP } from '../../context/ERPContext';
+import { formatCustomerBalance } from '../../utils/customerBalance';
 import { Transaction } from '../../types';
 import { EditSaleModal } from './EditSaleModal';
 import { ErrorBoundary } from '../Common/ErrorBoundary';
@@ -119,6 +120,7 @@ export const SalesPOSView: React.FC = () => {
   const [showAddCustomerModal, setShowAddCustomerModal] = useState<boolean>(false);
   const [newCustName, setNewCustName] = useState('');
   const [newCustCompany, setNewCustCompany] = useState('');
+  const [newCustTin, setNewCustTin] = useState('');
   const [newCustPhone, setNewCustPhone] = useState('');
   const [newCustEmail, setNewCustEmail] = useState('');
   const [newCustAddress, setNewCustAddress] = useState('');
@@ -230,6 +232,7 @@ export const SalesPOSView: React.FC = () => {
   const handleOpenAddCustomerModal = () => {
     setNewCustName('');
     setNewCustCompany('');
+    setNewCustTin('');
     setNewCustPhone('');
     setNewCustEmail('');
     setNewCustAddress('');
@@ -240,6 +243,7 @@ export const SalesPOSView: React.FC = () => {
   const handleCloseAddCustomerModal = () => {
     setNewCustName('');
     setNewCustCompany('');
+    setNewCustTin('');
     setNewCustPhone('');
     setNewCustEmail('');
     setNewCustAddress('');
@@ -255,6 +259,7 @@ export const SalesPOSView: React.FC = () => {
     const created = addCustomer({
       name: newCustName.trim(),
       company: newCustCompany.trim() || undefined,
+      tin: newCustTin.trim() || null,
       phone: newCustPhone.trim() || 'N/A',
       email: newCustEmail.trim() || undefined,
       address: newCustAddress.trim() || undefined,
@@ -262,6 +267,7 @@ export const SalesPOSView: React.FC = () => {
     setSelectedCustomerName(created.name);
     setNewCustName('');
     setNewCustCompany('');
+    setNewCustTin('');
     setNewCustPhone('');
     setNewCustEmail('');
     setNewCustAddress('');
@@ -310,6 +316,8 @@ export const SalesPOSView: React.FC = () => {
     setIsProcessingSale(true);
     try {
       await processCurrentSale(effectiveCustomerName, vatNumber, isDebt ? creditAmountPaid : undefined);
+      setSettlementStatus('DEBT');
+      setCreditAmountPaid(0);
     } finally {
       setIsProcessingSale(false);
     }
@@ -463,17 +471,15 @@ export const SalesPOSView: React.FC = () => {
 
                           {canManageCustomerCard && (
                             <div className="text-right flex-shrink-0">
-                              {cBal > 0 ? (
-                                <span className="text-[10px] font-mono font-bold text-rose-700 bg-rose-50 px-1.5 py-0.5 rounded border border-rose-200">
-                                  -₦{cBal.toLocaleString('en-NG', { minimumFractionDigits: 2 })}
-                                </span>
-                              ) : cBal < 0 ? (
-                                <span className="text-[10px] font-mono font-bold text-emerald-700 bg-emerald-50 px-1.5 py-0.5 rounded border border-emerald-200">
-                                  +₦{Math.abs(cBal).toLocaleString('en-NG', { minimumFractionDigits: 2 })}
-                                </span>
-                              ) : (
-                                <span className="text-[10px] font-mono text-slate-400">₦0.00</span>
-                              )}
+                              <span className={`text-[10px] font-mono font-bold px-1.5 py-0.5 rounded border ${
+                                cBal > 0
+                                  ? 'text-rose-700 bg-rose-50 border-rose-200'
+                                  : cBal < 0
+                                    ? 'text-emerald-700 bg-emerald-50 border-emerald-200'
+                                    : 'text-slate-400 border-slate-200'
+                              }`}>
+                                {formatCustomerBalance(cBal)}
+                              </span>
                             </div>
                           )}
                         </button>
@@ -505,19 +511,15 @@ export const SalesPOSView: React.FC = () => {
             const bal = getCustomerDebtBalance(matched.id);
             return (
               <div className="hidden md:flex items-center">
-                {bal > 0 ? (
-                  <span className="px-2.5 py-1 rounded text-xs font-mono font-bold bg-rose-50 text-rose-700 border border-rose-200" title="Customer owes company debt">
-                    Balance: -₦{bal.toLocaleString()} (Debt)
-                  </span>
-                ) : bal < 0 ? (
-                  <span className="px-2.5 py-1 rounded text-xs font-mono font-bold bg-emerald-50 text-emerald-700 border border-emerald-200" title="Company owes customer advance credit">
-                    Balance: +₦{Math.abs(bal).toLocaleString()} (Advance Credit)
-                  </span>
-                ) : (
-                  <span className="px-2 py-1 rounded text-xs font-mono text-slate-500 bg-slate-50 border border-slate-200">
-                    Balance: ₦0.00 (Cleared)
-                  </span>
-                )}
+                <span className={`px-2.5 py-1 rounded text-xs font-mono font-bold border ${
+                  bal > 0
+                    ? 'bg-rose-50 text-rose-700 border-rose-200'
+                    : bal < 0
+                      ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                      : 'bg-slate-50 text-slate-500 border-slate-200'
+                }`} title={bal > 0 ? 'Customer owes company debt' : bal < 0 ? 'Customer has an advance with the company' : 'Account is cleared'}>
+                  Balance: {formatCustomerBalance(bal)} {bal > 0 ? '(Debt)' : bal < 0 ? '(Advance)' : '(Cleared)'}
+                </span>
               </div>
             );
           })()}
@@ -845,7 +847,7 @@ export const SalesPOSView: React.FC = () => {
                         ? 'bg-rose-200 text-rose-900 border-rose-300' 
                         : 'bg-emerald-100 text-emerald-800 border-emerald-300'
                     }`}>
-                      Balance: {currentCustDebtBal > 0 ? `-₦${currentCustDebtBal.toLocaleString('en-NG', { minimumFractionDigits: 2 })} (Debt)` : `+₦${Math.abs(currentCustDebtBal).toLocaleString('en-NG', { minimumFractionDigits: 2 })} (Credit)`}
+                      Balance: {formatCustomerBalance(currentCustDebtBal)} {currentCustDebtBal > 0 ? '(Debt)' : '(Advance)'}
                     </span>
                   )}
                 </div>
@@ -1208,7 +1210,7 @@ export const SalesPOSView: React.FC = () => {
       {/* Quick Add Customer Modal */}
       {showAddCustomerModal && (
         <div className="fixed inset-0 bg-black/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
-          <div className="bg-white border border-slate-300 rounded-lg shadow-xl max-w-md w-full p-4 space-y-3">
+          <div className="bg-white border border-slate-300 rounded-lg shadow-xl max-h-[90vh] overflow-y-auto max-w-md w-full p-4 space-y-3">
             <div className="flex justify-between items-center pb-2 border-b border-slate-200">
               <h3 className="font-bold text-xs text-[#091426] flex items-center gap-1.5">
                 <UserPlus className="w-4 h-4 text-sky-600" />
@@ -1238,6 +1240,17 @@ export const SalesPOSView: React.FC = () => {
                   value={newCustCompany}
                   onChange={(e) => setNewCustCompany(e.target.value)}
                   className="w-full border border-slate-300 p-2 text-xs rounded-md focus:border-[#091426]"
+                />
+              </div>
+
+              <div>
+                <label className="block font-bold text-slate-700 mb-1 uppercase font-mono-data">Customer TIN (Optional)</label>
+                <input
+                  type="text"
+                  placeholder="Tax identification number"
+                  value={newCustTin}
+                  onChange={(e) => setNewCustTin(e.target.value)}
+                  className="w-full border border-slate-300 p-2 text-xs font-mono-data rounded-md focus:border-[#091426]"
                 />
               </div>
 

@@ -11,6 +11,7 @@ import {
   Network
 } from 'iconoir-react';
 import { NinaBrandLogo } from '../Common/NinaBrandLogo';
+import { formatCustomerBalance } from '../../utils/customerBalance';
 
 export const MonthlyDiscountsView: React.FC = () => {
   const { 
@@ -302,14 +303,10 @@ export const MonthlyDiscountsView: React.FC = () => {
           <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">
             Prev Unsettled
           </span>
-          <div className="text-base sm:text-lg font-mono font-bold text-rose-700">
-            {kpiMetrics.totalPriorUnsettled > 0
-              ? `-₦${kpiMetrics.totalPriorUnsettled.toLocaleString('en-NG', { minimumFractionDigits: 2 })}`
-              : kpiMetrics.totalPriorUnsettled < 0
-              ? `+₦${Math.abs(kpiMetrics.totalPriorUnsettled).toLocaleString('en-NG', { minimumFractionDigits: 2 })}`
-              : '₦0.00'}
+          <div className={`text-base sm:text-lg font-mono font-bold ${kpiMetrics.totalPriorUnsettled < 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+            {formatCustomerBalance(kpiMetrics.totalPriorUnsettled)}
           </div>
-          <span className="text-[10px] text-slate-400 font-medium">Prior debt carried fwd</span>
+          <span className="text-[10px] text-slate-400 font-medium">Prior balance carried forward</span>
         </div>
 
         <div className="bg-white border border-slate-200 p-3 rounded shadow-2xs space-y-1">
@@ -324,14 +321,10 @@ export const MonthlyDiscountsView: React.FC = () => {
 
         <div className="bg-white border border-slate-200 p-3 rounded shadow-2xs space-y-1">
           <span className="text-[11px] font-semibold text-slate-500 uppercase tracking-wider block">
-            Total Net Debt
+            Net Account Position
           </span>
-          <div className="text-base sm:text-lg font-mono font-bold text-rose-700">
-            {kpiMetrics.totalDebtBalance > 0
-              ? `-₦${kpiMetrics.totalDebtBalance.toLocaleString('en-NG', { minimumFractionDigits: 2 })}`
-              : kpiMetrics.totalDebtBalance < 0
-              ? `+₦${Math.abs(kpiMetrics.totalDebtBalance).toLocaleString('en-NG', { minimumFractionDigits: 2 })}`
-              : '₦0.00'}
+          <div className={`text-base sm:text-lg font-mono font-bold ${kpiMetrics.totalDebtBalance < 0 ? 'text-emerald-700' : 'text-rose-700'}`}>
+            {formatCustomerBalance(kpiMetrics.totalDebtBalance)}
           </div>
           <span className="text-[10px] text-slate-400 font-medium">Net customer balance</span>
         </div>
@@ -489,11 +482,11 @@ export const MonthlyDiscountsView: React.FC = () => {
                         <div className="text-[11px] mt-0.5">
                           {custBal > 0 ? (
                             <span className="text-rose-700 font-semibold font-mono">
-                              Owes Debt: -₦{custBal.toLocaleString()}
+                              Owes Debt: {formatCustomerBalance(custBal)}
                             </span>
                           ) : custBal < 0 ? (
                             <span className="text-emerald-700 font-semibold font-mono">
-                              In Credit: +₦{Math.abs(custBal).toLocaleString()}
+                              In Advance: {formatCustomerBalance(custBal)}
                             </span>
                           ) : (
                             <span className="text-slate-400 font-mono">Balance: ₦0.00</span>
@@ -510,11 +503,11 @@ export const MonthlyDiscountsView: React.FC = () => {
                       <td className="p-3 text-right font-mono">
                         {cb.previousUnsettledAmount > 0 ? (
                           <span className="text-rose-700 font-semibold font-mono">
-                            -₦{cb.previousUnsettledAmount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+                            {formatCustomerBalance(cb.previousUnsettledAmount)}
                           </span>
                         ) : cb.previousUnsettledAmount < 0 ? (
                           <span className="text-emerald-700 font-semibold font-mono">
-                            +₦{Math.abs(cb.previousUnsettledAmount).toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+                            {formatCustomerBalance(cb.previousUnsettledAmount)}
                           </span>
                         ) : (
                           <span className="text-slate-400 font-mono">₦0.00</span>
@@ -530,11 +523,11 @@ export const MonthlyDiscountsView: React.FC = () => {
                       <td className="p-3 text-right">
                         {cb.totalDebtOrBalance > 0 ? (
                           <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono font-bold bg-rose-50 text-rose-700 border border-rose-200">
-                            -₦{cb.totalDebtOrBalance.toLocaleString('en-NG', { minimumFractionDigits: 2 })} (Debt)
+                            {formatCustomerBalance(cb.totalDebtOrBalance)} (Debt)
                           </span>
                         ) : cb.totalDebtOrBalance < 0 ? (
                           <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            +₦{Math.abs(cb.totalDebtOrBalance).toLocaleString('en-NG', { minimumFractionDigits: 2 })} (Credit)
+                            {formatCustomerBalance(cb.totalDebtOrBalance)} (Advance)
                           </span>
                         ) : (
                           <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono text-slate-500 bg-slate-50 border border-slate-200">
@@ -659,9 +652,9 @@ export const MonthlyDiscountsView: React.FC = () => {
                 <span className="text-slate-500">Previous Month Unsettled:</span>
                 <span className="font-mono font-semibold">
                   {selectedCustCashback.previousUnsettledAmount > 0 ? (
-                    <span className="text-rose-700">-₦{selectedCustCashback.previousUnsettledAmount.toLocaleString()} (Debt)</span>
+                    <span className="text-rose-700">{formatCustomerBalance(selectedCustCashback.previousUnsettledAmount)} (Debt)</span>
                   ) : selectedCustCashback.previousUnsettledAmount < 0 ? (
-                    <span className="text-emerald-700">+₦{Math.abs(selectedCustCashback.previousUnsettledAmount).toLocaleString()} (Credit)</span>
+                    <span className="text-emerald-700">{formatCustomerBalance(selectedCustCashback.previousUnsettledAmount)} (Advance)</span>
                   ) : (
                     <span className="text-slate-400">₦0.00</span>
                   )}
@@ -677,9 +670,9 @@ export const MonthlyDiscountsView: React.FC = () => {
                 <span className="text-slate-500">Total Debt / Balance:</span>
                 <span className="font-mono font-bold">
                   {selectedCustCashback.totalDebtOrBalance > 0 ? (
-                    <span className="text-rose-700">-₦{selectedCustCashback.totalDebtOrBalance.toLocaleString()} (Debt)</span>
+                    <span className="text-rose-700">{formatCustomerBalance(selectedCustCashback.totalDebtOrBalance)} (Debt)</span>
                   ) : selectedCustCashback.totalDebtOrBalance < 0 ? (
-                    <span className="text-emerald-700">+₦{Math.abs(selectedCustCashback.totalDebtOrBalance).toLocaleString()} (Credit)</span>
+                    <span className="text-emerald-700">{formatCustomerBalance(selectedCustCashback.totalDebtOrBalance)} (Advance)</span>
                   ) : (
                     <span className="text-slate-500">₦0.00</span>
                   )}
@@ -712,8 +705,8 @@ export const MonthlyDiscountsView: React.FC = () => {
                   </div>
                 ) : debt < 0 ? (
                   <div className="p-2 bg-emerald-50 border border-emerald-200 rounded text-[11px] text-emerald-900 flex justify-between">
-                    <span>Advance Credit Deposit:</span>
-                    <span className="font-mono font-bold text-emerald-700">+₦{Math.abs(debt).toLocaleString()} (Credit)</span>
+                    <span>Customer Advance Deposit:</span>
+                    <span className="font-mono font-bold text-emerald-700">{formatCustomerBalance(debt)} (Advance)</span>
                   </div>
                 ) : null;
               })()}
@@ -1076,19 +1069,11 @@ export const MonthlyDiscountsView: React.FC = () => {
                         <td className="p-2 font-sans font-bold">{c.customerName}</td>
                         <td className="p-2 text-right">₦{(c.totalOrderThisMonth || c.totalPurchases || 0).toLocaleString()}</td>
                         <td className="p-2 text-right">
-                          {c.previousUnsettledAmount > 0
-                            ? `-₦${c.previousUnsettledAmount.toLocaleString()}`
-                            : c.previousUnsettledAmount < 0
-                            ? `+₦${Math.abs(c.previousUnsettledAmount).toLocaleString()}`
-                            : '₦0.00'}
+                          {formatCustomerBalance(c.previousUnsettledAmount, 0)}
                         </td>
                         <td className="p-2 text-right">₦{(c.moneyPaidThisMonth || c.totalAmountPaid || 0).toLocaleString()}</td>
                         <td className="p-2 text-right">
-                          {c.totalDebtOrBalance > 0
-                            ? `-₦${c.totalDebtOrBalance.toLocaleString()}`
-                            : c.totalDebtOrBalance < 0
-                            ? `+₦${Math.abs(c.totalDebtOrBalance).toLocaleString()}`
-                            : '₦0.00'}
+                          {formatCustomerBalance(c.totalDebtOrBalance, 0)}
                         </td>
                         <td className="p-2 text-center font-sans text-[10px] font-semibold">{c.tierName}</td>
                         <td className="p-2 text-right font-bold text-indigo-900">₦{c.totalEligibleCashback.toLocaleString()}</td>

@@ -192,6 +192,10 @@ class ApiClient {
     return this.request(`/products/${id}`, { method: 'PUT', body: JSON.stringify(data) });
   }
 
+  public async updateProductPrices(data: { updates: Array<{ product_id: number; price: number }> }) {
+    return this.request('/products/bulk-prices', { method: 'POST', body: JSON.stringify(data) });
+  }
+
   public async deleteProduct(id: number | string) {
     return this.request(`/products/${id}`, { method: 'DELETE' });
   }
@@ -216,7 +220,7 @@ class ApiClient {
 
   // Production Batches
   public async getProductionBatches() {
-    return this.request('/production');
+    return this.request('/production?limit=5000');
   }
 
   public async transferProduction(data: {

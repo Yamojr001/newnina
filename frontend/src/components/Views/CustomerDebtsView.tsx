@@ -6,6 +6,7 @@ import { RecordPaymentModal } from '../Customers/RecordPaymentModal';
 import { CustomerLedgerModal } from '../Customers/CustomerLedgerModal';
 import { PaymentVoucherModal } from '../Customers/PaymentVoucherModal';
 import { Search, Plus, Trash, Eye, Bank, Coins, Network } from 'iconoir-react';
+import { formatCustomerBalance } from '../../utils/customerBalance';
 
 export const CustomerDebtsView: React.FC = () => {
   const { 
@@ -185,7 +186,7 @@ export const CustomerDebtsView: React.FC = () => {
         </div>
 
         <div className="bg-white border border-slate-200 p-3.5 rounded-lg shadow-xs space-y-1">
-          <span className="text-xs font-medium text-slate-500 block">Advance Deposits (Credit)</span>
+          <span className="text-xs font-medium text-slate-500 block">Advance Deposits</span>
           <div className="text-base sm:text-lg font-mono font-semibold text-emerald-800">
             ₦{totalAdvanceDeposits.toLocaleString('en-NG', { minimumFractionDigits: 2 })}
           </div>
@@ -306,7 +307,7 @@ export const CustomerDebtsView: React.FC = () => {
                 <th className="p-3">Phone</th>
                 <th className="p-3 text-right">Debit Balance</th>
                 <th className="p-3 text-right">Credit Balance</th>
-                <th className="p-3 text-right">Net Position</th>
+                <th className="p-3 text-right">Net Position (+ Advance / - Debt)</th>
                 <th className="p-3 text-center">Actions</th>
               </tr>
             </thead>
@@ -334,19 +335,15 @@ export const CustomerDebtsView: React.FC = () => {
                         ₦{cust.totalCredit.toLocaleString('en-NG', { minimumFractionDigits: 2 })}
                       </td>
                       <td className="p-3 text-right">
-                        {bal > 0 ? (
-                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono font-bold bg-rose-50 text-rose-700 border border-rose-200">
-                            -₦{bal.toLocaleString('en-NG', { minimumFractionDigits: 2 })} (Debt)
-                          </span>
-                        ) : bal < 0 ? (
-                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono font-bold bg-emerald-50 text-emerald-700 border border-emerald-200">
-                            +₦{Math.abs(bal).toLocaleString('en-NG', { minimumFractionDigits: 2 })} (Credit)
-                          </span>
-                        ) : (
-                          <span className="inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono text-slate-500 border border-slate-200 bg-slate-50">
-                            ₦0.00 (Cleared)
-                          </span>
-                        )}
+                        <span className={`inline-flex items-center px-1.5 py-0.5 rounded text-[11px] font-mono font-bold border ${
+                          bal > 0
+                            ? 'bg-rose-50 text-rose-700 border-rose-200'
+                            : bal < 0
+                              ? 'bg-emerald-50 text-emerald-700 border-emerald-200'
+                              : 'bg-slate-50 text-slate-500 border-slate-200'
+                        }`}>
+                          {formatCustomerBalance(bal)} {bal > 0 ? '(Debt)' : bal < 0 ? '(Advance)' : '(Cleared)'}
+                        </span>
                       </td>
                       <td className="p-3 text-center">
                         <div className="flex items-center justify-center gap-1.5">
@@ -384,7 +381,7 @@ export const CustomerDebtsView: React.FC = () => {
                 <th className="p-3">Customer</th>
                 <th className="p-3">Method / Reference</th>
                 <th className="p-3 text-right">Amount (₦)</th>
-                <th className="p-3 text-right">Balance After</th>
+                <th className="p-3 text-right">Balance After (+ Advance / - Debt)</th>
                 <th className="p-3 text-center">Actions</th>
               </tr>
             </thead>
@@ -406,13 +403,9 @@ export const CustomerDebtsView: React.FC = () => {
                       ₦{pay.amount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}
                     </td>
                     <td className="p-3 text-right">
-                      {pay.balanceAfter > 0 ? (
-                        <span className="text-amber-800">+₦{pay.balanceAfter.toLocaleString()}</span>
-                      ) : pay.balanceAfter < 0 ? (
-                        <span className="text-emerald-800">-₦{Math.abs(pay.balanceAfter).toLocaleString()}</span>
-                      ) : (
-                        <span className="text-slate-400">₦0.00</span>
-                      )}
+                      <span className={pay.balanceAfter > 0 ? 'text-rose-700' : pay.balanceAfter < 0 ? 'text-emerald-800' : 'text-slate-400'}>
+                        {formatCustomerBalance(pay.balanceAfter)}
+                      </span>
                     </td>
                     <td className="p-3 text-center font-sans">
                       <div className="flex items-center justify-center gap-1.5">

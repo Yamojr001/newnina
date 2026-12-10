@@ -20,6 +20,8 @@ class Product extends Model
         'official_price',
         'cash_price',
         'cost_price',
+        'is_cover',
+        'parent_product_id',
         'is_active',
     ];
 
@@ -30,6 +32,7 @@ class Product extends Model
         'official_price' => 'decimal:2',
         'cash_price' => 'decimal:2',
         'cost_price' => 'decimal:2',
+        'is_cover' => 'boolean',
         'is_active' => 'boolean',
     ];
 
@@ -48,5 +51,15 @@ class Product extends Model
     public function productionBatches()
     {
         return $this->hasMany(ProductionBatch::class);
+    }
+
+    public function parentProduct()
+    {
+        return $this->belongsTo(self::class, 'parent_product_id');
+    }
+
+    public function coverProduct()
+    {
+        return $this->hasOne(self::class, 'parent_product_id');
     }
 }
