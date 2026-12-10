@@ -441,7 +441,14 @@ export const ReportsView: React.FC = () => {
       const pIdStr = String(p.id);
 
       const produced = prodInPeriod.get(pIdStr) || 0;
-      const sold = soldInPeriod.get(pIdStr) || 0;
+      const directSold = soldInPeriod.get(pIdStr) || 0;
+      const parentProduct = p.parent_product_id
+        ? prodById.get(String(p.parent_product_id))
+        : undefined;
+      const coverUsedWithParent = p.is_cover && parentProduct
+        ? soldInPeriod.get(String(parentProduct.id)) || 0
+        : 0;
+      const sold = directSold + coverUsedWithParent;
       const moneyEarned = revenueInPeriod.get(pIdStr) || 0;
       let available = Number(p.stockQuantity) || 0;
       if (isOfficial) {
@@ -464,6 +471,9 @@ export const ReportsView: React.FC = () => {
         id: p.id,
         sku: p.sku,
         name: p.name,
+        isCover: Boolean(p.is_cover),
+        parentSku: parentProduct?.sku || '',
+        parentName: parentProduct?.name || '',
         category: p.category || 'General',
         location: p.location || 'Factory Store Bay A',
         opening,
@@ -476,15 +486,18 @@ export const ReportsView: React.FC = () => {
         status
       };
     });
-  }, [products, productionBatches, sales, startDate, endDate, isVatUser, isNonVatUser]);
+  }, [products, productionBatches, sales, startDate, endDate, isVatUser, isNonVatUser, isOfficial, isCash, isMerged]);
 
   const filteredStockRows = useMemo(() => {
     return stockReportRows.filter(row => {
-      // If money earned is 0.00, do not show that item in the list - only sold items within that period
-      if (hideZeroMoneyEarned && (row.moneyEarned <= 0 || row.sold <= 0)) return false;
+      if (hideZeroMoneyEarned && (row.sold <= 0 || (row.moneyEarned <= 0 && !row.isCover))) return false;
       const matchCat = stockCategoryFilter === 'ALL' || row.category === stockCategoryFilter;
       const q = stockSearchQuery.trim().toLowerCase();
-      const matchSearch = !q || row.name.toLowerCase().includes(q) || row.sku.toLowerCase().includes(q);
+      const matchSearch = !q ||
+        row.name.toLowerCase().includes(q) ||
+        row.sku.toLowerCase().includes(q) ||
+        row.parentName.toLowerCase().includes(q) ||
+        row.parentSku.toLowerCase().includes(q);
       return matchCat && matchSearch;
     });
   }, [stockReportRows, stockCategoryFilter, stockSearchQuery, hideZeroMoneyEarned]);
@@ -524,11 +537,13 @@ export const ReportsView: React.FC = () => {
       link.click();
       document.body.removeChild(link);
     } else if (activeReportSection === 'stock') {
-      const headers = ['SKU Code', 'Item Description', 'Category', 'Location', `Remaining Stock (${endDate})`, 'Produced in Period', 'Sold in Period', 'Money Earned (NGN)', 'Stock Status'];
+      const headers = ['SKU Code', 'Item Description', 'Product Type', 'Parent Product', 'Category', 'Location', `Remaining Stock (${endDate})`, 'Produced in Period', 'Sold / Used in Period', 'Money Earned (NGN)', 'Stock Status'];
       
       const rows = filteredStockRows.map(r => [
         r.sku,
         `"${r.name.replace(/"/g, '""')}"`,
+        r.isCover ? 'Cover' : 'Product',
+        r.parentSku ? `"${`${r.parentSku} — ${r.parentName}`.replace(/"/g, '""')}"` : '',
         r.category,
         r.location,
         r.available,
@@ -738,7 +753,7 @@ export const ReportsView: React.FC = () => {
                 onChange={(e) => setHideZeroMoneyEarned(e.target.checked)}
                 className="w-4 h-4 rounded border-slate-300 text-[#091426] focus:ring-0 cursor-pointer"
               />
-              <span>Only show sold items (Hide ₦0.00 Money Earned)</span>
+              <span>Only show sold products and covers used</span>
             </label>
 
             <div className="flex items-center gap-3">
@@ -1347,7 +1362,7 @@ export const ReportsView: React.FC = () => {
 
             <div className="bg-white border border-[#c5c6cd] p-4">
               <span className="text-[10px] font-bold text-[#45474c] uppercase tracking-wider block">
-                Sold in Period ({datePreset})
+                Sold / Used in Period ({datePreset})
               </span>
               <span className="font-mono-data text-2xl font-black text-[#ba1a1a] mt-1 block">
                 {totalStockSold.toLocaleString()} <span className="text-xs font-normal text-slate-500">pcs</span>
@@ -1403,12 +1418,12 @@ export const ReportsView: React.FC = () => {
                 </h3>
                 <span className="text-[10px] text-slate-500 font-mono-data">
                   {isStrictSalesManager
-                    ? 'Showing units sold in your sales channel & current warehouse remaining stock'
-                    : 'Showing units sold in period & current warehouse remaining stock | Money Earned = Total sales revenue generated in timeframe'}
+                    ? 'Showing units sold, cover usage, and current warehouse stock for your channel'
+                    : 'Showing units sold, cover usage, and current warehouse stock | Money Earned = sales revenue generated in timeframe'}
                 </span>
               </div>
               <span className="text-[11px] font-mono-data font-bold text-[#45474c]">
-                {filteredStockRows.length} {hideZeroMoneyEarned ? 'Sold Product Lines' : 'Product SKUs'}
+                {filteredStockRows.length} {hideZeroMoneyEarned ? 'Sold Products & Used Covers' : 'Product SKUs'}
               </span>
             </div>
 
@@ -1420,9 +1435,7 @@ export const ReportsView: React.FC = () => {
                     <th className="p-3">Item Description</th>
                     <th className="p-3 text-right font-black text-slate-900">Remaining</th>
                     <th className="p-3 text-right text-emerald-800">Produced</th>
-                    <th className="p-3 text-right text-rose-800">
-                      Sold
-                    </th>
+                    <th className="p-3 text-right text-rose-800">Sold / Used</th>
                     <th className="p-3 text-right font-black text-sky-900">
                       Money Earned
                     </th>
@@ -1433,8 +1446,8 @@ export const ReportsView: React.FC = () => {
                   {filteredStockRows.length === 0 ? (
                     <tr>
                       <td colSpan={7} className="print:hidden p-8 text-center text-slate-400 font-sans italic">
-                        {hideZeroMoneyEarned 
-                          ? 'No products with sales revenue recorded in this period.' 
+                        {hideZeroMoneyEarned
+                          ? 'No products or covers were sold/used in this period.'
                           : 'No product inventory matches the selected criteria.'}
                       </td>
                       <td colSpan={5} className="hidden print:table-cell p-8 text-center text-slate-400 font-sans italic">
@@ -1449,6 +1462,11 @@ export const ReportsView: React.FC = () => {
                         <td className="p-3 font-bold text-[#091426] no-print">{row.sku}</td>
                         <td className="p-3 font-sans">
                           <span className="font-semibold text-[#0d1c2d] block">{row.name}</span>
+                          {row.isCover && (
+                            <span className="block text-[10px] font-semibold text-violet-700">
+                              Cover for {row.parentSku ? `${row.parentSku} — ` : ''}{row.parentName || 'parent product'}; usage follows parent sales
+                            </span>
+                          )}
                           <span className="text-[10px] text-slate-400 no-print">{row.category} • {row.location}</span>
                         </td>
                         <td className="p-3 text-right font-black text-sm bg-slate-50/70">
