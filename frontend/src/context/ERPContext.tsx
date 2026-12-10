@@ -1812,6 +1812,56 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     };
   }, []);
 
+  useEffect(() => {
+    if (!isAuthenticated) return;
+
+    const refreshSharedCoverSettings = async () => {
+      if (!apiClient.getToken()) return;
+
+      try {
+        const apiProducts = await apiClient.getProducts();
+        if (!Array.isArray(apiProducts)) return;
+
+        const settingsByProductId = new Map<string, { isCover: boolean; parentProductId: string | null }>();
+        apiProducts.forEach((product: any) => {
+          settingsByProductId.set(String(product.id), {
+            isCover: Boolean(product.is_cover),
+            parentProductId: product.parent_product_id ? String(product.parent_product_id) : null,
+          });
+        });
+
+        setProducts(previous => previous.map(product => {
+          const settings = settingsByProductId.get(String(product.id));
+          if (!settings) return product;
+
+          return {
+            ...product,
+            is_cover: settings.isCover,
+            parent_product_id: settings.parentProductId,
+          };
+        }));
+      } catch (error) {
+        console.warn('[ERPContext] Failed to refresh shared cover settings:', error);
+      }
+    };
+
+    const refreshWhenVisible = () => {
+      if (document.visibilityState === 'visible') {
+        void refreshSharedCoverSettings();
+      }
+    };
+
+    const interval = window.setInterval(refreshWhenVisible, 15000);
+    window.addEventListener('focus', refreshWhenVisible);
+    document.addEventListener('visibilitychange', refreshWhenVisible);
+
+    return () => {
+      window.clearInterval(interval);
+      window.removeEventListener('focus', refreshWhenVisible);
+      document.removeEventListener('visibilitychange', refreshWhenVisible);
+    };
+  }, [isAuthenticated]);
+
   const toggleSidebar = () => setIsSidebarCollapsed(prev => !prev);
 
   // Permission Verification Helper

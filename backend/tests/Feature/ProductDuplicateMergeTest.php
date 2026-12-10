@@ -205,6 +205,50 @@ class ProductDuplicateMergeTest extends TestCase
         $this->assertSame(0, AuditLog::where('action', 'UPDATE_PRODUCT_COVER')->count());
     }
 
+    public function test_cover_relationship_is_shared_across_channels_and_cash_sale_uses_cash_cover_stock(): void
+    {
+        $admin = User::create([
+            'name' => 'Cover Scope Admin',
+            'username' => 'cover-scope-admin',
+            'password' => 'secret',
+            'role' => 'admin',
+            'channel_access' => 'ALL',
+        ]);
+        $parent = $this->createProduct('SHARED-COVER-PARENT', 'Shared Cover Parent', 10, 20, 100, 100);
+        $cover = $this->createProduct('SHARED-COVER', 'Shared Cover', 5, 8);
+
+        $this->actingAs($admin)->putJson("/api/official/products/{$cover->id}/cover", [
+            'is_cover' => true,
+            'parent_product_id' => $parent->id,
+        ])->assertOk();
+
+        $this->actingAs($admin)->getJson('/api/cash/products')
+            ->assertOk()
+            ->assertJsonFragment([
+                'id' => $cover->id,
+                'is_cover' => true,
+                'parent_product_id' => $parent->id,
+            ]);
+
+        $this->actingAs($admin)->postJson('/api/cash/transactions', [
+            'customer_name' => 'Shared Cover Test',
+            'date' => now()->toDateString(),
+            'subtotal' => 200,
+            'payable_amount' => 200,
+            'amount_paid' => 200,
+            'payment_method' => 'CASH',
+            'items' => [[
+                'product_id' => $parent->id,
+                'quantity' => 2,
+                'unit_price' => 100,
+            ]],
+        ])->assertCreated();
+
+        $this->assertSame(18.0, (float) $parent->fresh()->cash_stock);
+        $this->assertSame(6.0, (float) $cover->fresh()->cash_stock);
+        $this->assertSame(5.0, (float) $cover->fresh()->official_stock);
+    }
+
     private function createCatalogUser(): User
     {
         return User::create([
