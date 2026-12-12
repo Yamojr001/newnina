@@ -1551,8 +1551,8 @@ export const ReportsView: React.FC = () => {
                     {isCompanyAdminAudit ? (
                       <>
                         <th className="p-3 text-right text-emerald-800">Produced</th>
-                        <th className="p-3 text-right text-amber-800">Sold (Cash)</th>
-                        <th className="p-3 text-right text-sky-800">Sold (Official)</th>
+                        <th className="p-3 text-right text-amber-800 no-print print:hidden">Sold (Cash)</th>
+                        <th className="p-3 text-right text-sky-800 no-print print:hidden">Sold (Official)</th>
                         <th className="p-3 text-right text-rose-800">Total Sold</th>
                         <th className="p-3 text-right font-black text-slate-900">Remaining</th>
                       </>
@@ -1577,7 +1577,7 @@ export const ReportsView: React.FC = () => {
                           ? 'No products or covers were sold/used in this period.'
                           : 'No product inventory matches the selected criteria.'}
                       </td>
-                      <td colSpan={isCompanyAdminAudit ? 8 : 6} className="hidden print:table-cell p-8 text-center text-slate-400 font-sans italic">
+                      <td colSpan={6} className="hidden print:table-cell p-8 text-center text-slate-400 font-sans italic">
                         {hideZeroMoneyEarned 
                           ? 'No products with sales revenue recorded in this period.' 
                           : 'No product inventory matches the selected criteria.'}
@@ -1602,10 +1602,10 @@ export const ReportsView: React.FC = () => {
                             <td className="p-3 text-right font-semibold text-emerald-800">
                               +{row.produced.toLocaleString()}
                             </td>
-                            <td className="p-3 text-right font-semibold text-amber-800">
+                            <td className="p-3 text-right font-semibold text-amber-800 no-print print:hidden">
                               {row.soldCash.toLocaleString()}
                             </td>
-                            <td className="p-3 text-right font-semibold text-sky-900">
+                            <td className="p-3 text-right font-semibold text-sky-900 no-print print:hidden">
                               {row.soldOfficial.toLocaleString()}
                             </td>
                             <td className="p-3 text-right font-bold text-[#ba1a1a]">
@@ -1670,10 +1670,10 @@ export const ReportsView: React.FC = () => {
                         <td className="p-3 text-right font-black text-base text-emerald-900">
                           +{totalStockProduced.toLocaleString()}
                         </td>
-                        <td className="p-3 text-right font-bold text-amber-900">
+                        <td className="p-3 text-right font-bold text-amber-900 no-print print:hidden">
                           {totalStockSoldCash.toLocaleString()}
                         </td>
-                        <td className="p-3 text-right font-bold text-sky-900">
+                        <td className="p-3 text-right font-bold text-sky-900 no-print print:hidden">
                           {totalStockSoldOfficial.toLocaleString()}
                         </td>
                         <td className="p-3 text-right text-rose-800">
