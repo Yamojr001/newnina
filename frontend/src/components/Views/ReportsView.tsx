@@ -1456,12 +1456,6 @@ export const ReportsView: React.FC = () => {
                         <td className="p-3 font-bold text-[#091426] no-print">{row.sku}</td>
                         <td className="p-3 font-sans">
                           <span className="font-semibold text-[#0d1c2d] block">{row.name}</span>
-                          {row.isCover && (
-                            <span className="block text-[10px] font-semibold text-violet-700">
-                              Cover for {row.parentSku ? `${row.parentSku} — ` : ''}{row.parentName || 'parent product'}; usage follows parent sales
-                            </span>
-                          )}
-                          <span className="text-[10px] text-slate-400 no-print">{row.category} • {row.location}</span>
                         </td>
                         <td className="p-3 text-right font-black text-sm bg-slate-50/70">
                           {row.available < 0 ? (
