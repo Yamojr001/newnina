@@ -36,7 +36,7 @@ export const InventoryView: React.FC = () => {
 
   // Adjustment Modal State
   const [adjustingItem, setAdjustingItem] = useState<InventoryRecord | null>(null);
-  const [adjustQty, setAdjustQty] = useState<number>(0);
+  const [targetStockQty, setTargetStockQty] = useState<string>('0');
   const [adjustReason, setAdjustReason] = useState<string>('Physical Count Audit');
 
   const filtered = inventory.filter((item) => {
@@ -58,10 +58,18 @@ export const InventoryView: React.FC = () => {
   const handleApplyAdjustment = (e: React.FormEvent) => {
     e.preventDefault();
     if (!adjustingItem) return;
+    const parsedTarget = parseFloat(targetStockQty);
+    if (isNaN(parsedTarget)) {
+      alert('Please enter a valid stock quantity.');
+      return;
+    }
     const cleanProdId = String(adjustingItem.id).replace(/^inv-/, '');
-    adjustStock(cleanProdId, adjustQty, adjustReason);
+    const quantityChange = parsedTarget - adjustingItem.available;
+    if (quantityChange !== 0) {
+      adjustStock(cleanProdId, quantityChange, adjustReason);
+    }
     setAdjustingItem(null);
-    setAdjustQty(0);
+    setTargetStockQty('0');
   };
 
   return (
@@ -222,7 +230,7 @@ export const InventoryView: React.FC = () => {
                         <button
                           onClick={() => {
                             setAdjustingItem(item);
-                            setAdjustQty(0);
+                            setTargetStockQty(String(item.available));
                           }}
                           className="p-1.5 bg-[#e5efff] text-[#091426] hover:bg-[#1e293b] hover:text-white rounded text-[11px] font-bold transition-colors inline-flex items-center gap-1"
                           title="Adjust Stock"
@@ -273,15 +281,25 @@ export const InventoryView: React.FC = () => {
               </div>
 
               <div>
-                <label className="block font-bold text-slate-700 mb-1">Quantity Adjustment (+/-)</label>
+                <label className="block font-bold text-slate-700 mb-1">Exact New Stock Quantity</label>
                 <input
                   type="number"
-                  value={adjustQty}
-                  onChange={(e) => setAdjustQty(parseFloat(e.target.value) || 0)}
+                  step="0.01"
+                  required
+                  value={targetStockQty}
+                  onChange={(e) => setTargetStockQty(e.target.value)}
                   className="w-full border p-2 font-mono-data text-sm rounded"
-                  placeholder="e.g. +500 or -200"
+                  placeholder="Enter exact stock count"
                 />
-                <span className="text-[10px] text-slate-500 mt-0.5 block">Use positive number to add stock, negative to reduce.</span>
+                <span className="text-[10px] text-slate-500 mt-0.5 block">
+                  Enter the exact physical stock count (replaces current stock directly).
+                  {!isNaN(parseFloat(targetStockQty)) && parseFloat(targetStockQty) !== adjustingItem.available && (
+                    <strong className="ml-1 text-[#091426]">
+                      Net change: {parseFloat(targetStockQty) - adjustingItem.available > 0 ? '+' : ''}
+                      {(parseFloat(targetStockQty) - adjustingItem.available).toLocaleString()}
+                    </strong>
+                  )}
+                </span>
               </div>
 
               <div>

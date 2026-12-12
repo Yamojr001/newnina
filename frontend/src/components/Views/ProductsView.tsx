@@ -57,7 +57,7 @@ export const ProductsView: React.FC = () => {
   // Modals state
   const [showAddModal, setShowAddModal] = useState<boolean>(false);
   const [showPrintModal, setShowPrintModal] = useState<boolean>(false);
-  const [editingProduct, setEditingProduct] = useState<(Omit<Product, 'costPerUnit' | 'unitPrice'> & { costPerUnit?: number | string; unitPrice?: number | string }) | null>(null);
+  const [editingProduct, setEditingProduct] = useState<(Omit<Product, 'costPerUnit' | 'unitPrice' | 'stockQuantity'> & { costPerUnit?: number | string; unitPrice?: number | string; stockQuantity?: number | string }) | null>(null);
   const [editParentSearch, setEditParentSearch] = useState('');
   const [editError, setEditError] = useState('');
   const [isSavingEdit, setIsSavingEdit] = useState(false);
@@ -994,7 +994,7 @@ export const ProductsView: React.FC = () => {
                 )}
               </div>
 
-              <div className={`grid ${canManageProducts ? 'grid-cols-3' : 'grid-cols-1'} gap-3`}>
+              <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
                     Selling Unit
@@ -1013,45 +1013,39 @@ export const ProductsView: React.FC = () => {
                   </select>
                 </div>
 
-                {canManageProducts && (
-                  <>
-                    <div>
-                      <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
-                        Official Stock
-                      </label>
-                      <input
-                        type="number"
-                        step="0.01"
-                        value={editingProduct.stockQuantity ?? 0}
-                        onChange={event => {
-                          const stockQuantity = Number(event.target.value) || 0;
-                          setEditingProduct({
-                            ...editingProduct,
-                            stockQuantity,
-                            official_stock: stockQuantity,
-                            cash_stock: 0,
-                          });
-                        }}
-                        className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-white text-[#091426]"
-                      />
-                      <p className="mt-1 text-[10px] text-slate-500">Updates shared stock and records an adjustment.</p>
-                    </div>
+                <div>
+                  <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
+                    Stock Quantity
+                  </label>
+                  <input
+                    type="number"
+                    step="0.01"
+                    value={editingProduct.stockQuantity ?? ''}
+                    onChange={event => {
+                      setEditingProduct({
+                        ...editingProduct,
+                        stockQuantity: event.target.value,
+                        cash_stock: 0,
+                      });
+                    }}
+                    className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-white text-[#091426]"
+                  />
+                  <p className="mt-1 text-[10px] text-slate-500">Updates stock and records an adjustment.</p>
+                </div>
 
-                    <div>
-                      <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
-                        Reorder Threshold
-                      </label>
-                      <input
-                        type="number"
-                        min="0"
-                        step="0.01"
-                        value={editingProduct.reorderPoint ?? 10}
-                        onChange={(e) => setEditingProduct({ ...editingProduct, reorderPoint: parseFloat(e.target.value) || 0 })}
-                        className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-white text-[#091426]"
-                      />
-                    </div>
-                  </>
-                )}
+                <div>
+                  <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
+                    Reorder Threshold
+                  </label>
+                  <input
+                    type="number"
+                    min="0"
+                    step="0.01"
+                    value={editingProduct.reorderPoint ?? 10}
+                    onChange={(e) => setEditingProduct({ ...editingProduct, reorderPoint: parseFloat(e.target.value) || 0 })}
+                    className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-white text-[#091426]"
+                  />
+                </div>
               </div>
 
               {editError && <p role="alert" className="rounded border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-800">{editError}</p>}

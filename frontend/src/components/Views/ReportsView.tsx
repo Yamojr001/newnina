@@ -59,9 +59,9 @@ export const ReportsView: React.FC = () => {
   const monthStartStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
   const yearStartStr = `${now.getFullYear()}-01-01`;
 
-  // Period Preset & Custom Date State
-  const [datePreset, setDatePreset] = useState<DatePreset>('THIS_MONTH');
-  const [customFrom, setCustomFrom] = useState<string>(monthStartStr);
+  // Period Preset & Custom Date State (defaults to Today)
+  const [datePreset, setDatePreset] = useState<DatePreset>('TODAY');
+  const [customFrom, setCustomFrom] = useState<string>(todayStr);
   const [customTo, setCustomTo] = useState<string>(todayStr);
 
   // Filters State
@@ -500,6 +500,7 @@ export const ReportsView: React.FC = () => {
     return Array.from(new Set(products.map(p => p.category || 'General')));
   }, [products]);
 
+  const totalStockOpening = filteredStockRows.reduce((sum, r) => sum + r.opening, 0);
   const totalStockProduced = filteredStockRows.reduce((sum, r) => sum + r.produced, 0);
   const totalStockSold = filteredStockRows.reduce((sum, r) => sum + r.sold, 0);
   const totalStockAvailable = filteredStockRows.reduce((sum, r) => sum + r.available, 0);
@@ -531,7 +532,7 @@ export const ReportsView: React.FC = () => {
       link.click();
       document.body.removeChild(link);
     } else if (activeReportSection === 'stock') {
-      const headers = ['SKU Code', 'Item Description', 'Product Type', 'Parent Product', 'Category', 'Location', `Remaining Stock (${endDate})`, 'Produced in Period', 'Sold / Used in Period', 'Money Earned (NGN)', 'Stock Status'];
+      const headers = ['SKU Code', 'Item Description', 'Product Type', 'Parent Product', 'Category', 'Location', `Opening Stock (${startDate})`, `Remaining Stock (${endDate})`, 'Produced in Period', 'Sold / Used in Period', 'Money Earned (NGN)', 'Stock Status'];
       
       const rows = filteredStockRows.map(r => [
         r.sku,
@@ -540,6 +541,7 @@ export const ReportsView: React.FC = () => {
         r.parentSku ? `"${`${r.parentSku} — ${r.parentName}`.replace(/"/g, '""')}"` : '',
         r.category,
         r.location,
+        r.opening,
         r.available,
         r.produced,
         r.sold,
@@ -635,7 +637,10 @@ export const ReportsView: React.FC = () => {
 
         <button
           type="button"
-          onClick={() => setActiveReportSection('stock')}
+          onClick={() => {
+            setActiveReportSection('stock');
+            applyPreset('TODAY');
+          }}
           className={`pb-2.5 transition-colors cursor-pointer flex items-center gap-2 ${
             activeReportSection === 'stock'
               ? 'border-b-2 border-[#091426] text-[#091426]'
@@ -652,13 +657,20 @@ export const ReportsView: React.FC = () => {
         <div className="flex flex-wrap items-center gap-2">
           <Calendar className="w-4 h-4 text-[#45474c]" />
           <span className="text-xs font-bold text-[#091426]">Date View:</span>
-          {[
-            { id: 'TODAY', label: 'Daily (Today)' },
-            { id: 'YESTERDAY', label: 'Yesterday' },
-            { id: 'THIS_WEEK', label: 'Weekly' },
-            { id: 'THIS_MONTH', label: 'Monthly' },
-            { id: 'THIS_YEAR', label: 'Yearly' },
-          ].map((preset) => (
+          {(activeReportSection === 'stock'
+            ? [
+                { id: 'TODAY', label: 'Daily (Today)' },
+                { id: 'THIS_WEEK', label: 'Weekly' },
+                { id: 'CUSTOM', label: 'Range' },
+              ]
+            : [
+                { id: 'TODAY', label: 'Daily (Today)' },
+                { id: 'YESTERDAY', label: 'Yesterday' },
+                { id: 'THIS_WEEK', label: 'Weekly' },
+                { id: 'THIS_MONTH', label: 'Monthly' },
+                { id: 'THIS_YEAR', label: 'Yearly' },
+              ]
+          ).map((preset) => (
             <button
               key={preset.id}
               type="button"
@@ -1427,6 +1439,7 @@ export const ReportsView: React.FC = () => {
                   <tr>
                     <th className="p-3 no-print">SKU Code</th>
                     <th className="p-3">Item Description</th>
+                    <th className="p-3 text-right text-slate-700">Opening</th>
                     <th className="p-3 text-right font-black text-slate-900">Remaining</th>
                     <th className="p-3 text-right text-emerald-800">Produced</th>
                     <th className="p-3 text-right text-rose-800">Sold / Used</th>
@@ -1439,12 +1452,12 @@ export const ReportsView: React.FC = () => {
                 <tbody className="divide-y divide-[#c5c6cd]/40 font-mono-data text-xs">
                   {filteredStockRows.length === 0 ? (
                     <tr>
-                      <td colSpan={7} className="print:hidden p-8 text-center text-slate-400 font-sans italic">
+                      <td colSpan={8} className="print:hidden p-8 text-center text-slate-400 font-sans italic">
                         {hideZeroMoneyEarned
                           ? 'No products or covers were sold/used in this period.'
                           : 'No product inventory matches the selected criteria.'}
                       </td>
-                      <td colSpan={5} className="hidden print:table-cell p-8 text-center text-slate-400 font-sans italic">
+                      <td colSpan={6} className="hidden print:table-cell p-8 text-center text-slate-400 font-sans italic">
                         {hideZeroMoneyEarned 
                           ? 'No products with sales revenue recorded in this period.' 
                           : 'No product inventory matches the selected criteria.'}
@@ -1456,6 +1469,13 @@ export const ReportsView: React.FC = () => {
                         <td className="p-3 font-bold text-[#091426] no-print">{row.sku}</td>
                         <td className="p-3 font-sans">
                           <span className="font-semibold text-[#0d1c2d] block">{row.name}</span>
+                        </td>
+                        <td className="p-3 text-right font-semibold text-slate-700">
+                          {row.opening < 0 ? (
+                            <span className="text-rose-700">-{Math.abs(row.opening).toLocaleString()}</span>
+                          ) : (
+                            <span>{row.opening.toLocaleString()}</span>
+                          )}
                         </td>
                         <td className="p-3 text-right font-black text-sm bg-slate-50/70">
                           {row.available < 0 ? (
@@ -1496,6 +1516,9 @@ export const ReportsView: React.FC = () => {
                   <tr>
                     <td colSpan={1} className="hidden print:table-cell p-3 text-right font-sans uppercase">Total Stock Audit:</td>
                     <td colSpan={2} className="print:hidden p-3 text-right font-sans uppercase">Total Stock Audit:</td>
+                    <td className="p-3 text-right font-black text-base text-slate-700">
+                      {totalStockOpening.toLocaleString()}
+                    </td>
                     <td className="p-3 text-right font-black text-base text-[#091426]">
                       {totalStockAvailable.toLocaleString()}
                     </td>
