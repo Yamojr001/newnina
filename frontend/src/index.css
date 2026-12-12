@@ -159,6 +159,16 @@ body {
     padding-left: 24px !important;
   }
 
+  .print-container table.stock-audit-print-table {
+    table-layout: auto !important;
+  }
+
+  .print-container table.stock-audit-print-table th.audit-nowrap,
+  .print-container table.stock-audit-print-table td.audit-nowrap {
+    white-space: nowrap !important;
+    word-break: normal !important;
+  }
+
   @page {
     size: A4 portrait;
     margin: 8mm;
