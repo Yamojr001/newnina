@@ -1451,6 +1451,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
           productName: (b.product && b.product.name) ? b.product.name : 'Plastic Item',
           line: 'Line 1',
           quantityKg: parseFloat(b.quantity_kg) || 0,
+          grossQuantityKg: parseFloat(b.gross_quantity_kg ?? b.quantity_kg) || 0,
           costPerUnitNaira: parseFloat(b.cost_per_unit_naira) || 0,
           supervisorName: b.supervisor_name || 'Supervisor',
           remarks: b.remarks || '',

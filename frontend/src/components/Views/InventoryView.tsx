@@ -1,45 +1,173 @@
 import React, { useState, useMemo } from 'react';
 import { useERP } from '../../context/ERPContext';
 import { InventoryRecord } from '../../types';
-import { Box, WarningTriangle, CheckCircle, Search, FilterList, RefreshDouble, Trash, Bank, Coins, Network, Printer } from 'iconoir-react';
+import { Box, WarningTriangle, CheckCircle, Search, FilterList, RefreshDouble, Trash, Bank, Coins, Network, Printer, Calendar } from 'iconoir-react';
 import { PrintPriceListModal } from '../Products/PrintPriceListModal';
 
+type InventoryDatePreset = 'TODAY' | 'THIS_WEEK' | 'THIS_MONTH' | 'CUSTOM';
+
 export const InventoryView: React.FC = () => {
-  const { inventory, sales, adjustStock, deleteInventoryRecord, hasPermission, requestAdminAuth, currentUser, systemScope } = useERP();
+  const { inventory, products, productionBatches, sales, adjustStock, deleteInventoryRecord, hasPermission, requestAdminAuth, currentUser, systemScope } = useERP();
   const [filterCategory, setFilterCategory] = useState<string>('ALL');
   const [filterStatus, setFilterStatus] = useState<string>('ALL');
   const [search, setSearch] = useState<string>('');
   const [showPrintModal, setShowPrintModal] = useState<boolean>(false);
 
+  // Date boundary calculations (default: Today)
+  const toLocalDateStr = (d: Date) => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+  const now = new Date();
+  const todayStr = toLocalDateStr(now);
+  const weekStart = new Date();
+  weekStart.setDate(now.getDate() - 7);
+  const weekStartStr = toLocalDateStr(weekStart);
+  const monthStartStr = `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-01`;
+
+  const [datePreset, setDatePreset] = useState<InventoryDatePreset>('TODAY');
+  const [customFrom, setCustomFrom] = useState<string>(todayStr);
+  const [customTo, setCustomTo] = useState<string>(todayStr);
+
+  const { startDate, endDate } = useMemo(() => {
+    switch (datePreset) {
+      case 'TODAY':
+        return { startDate: todayStr, endDate: todayStr };
+      case 'THIS_WEEK':
+        return { startDate: weekStartStr, endDate: todayStr };
+      case 'THIS_MONTH':
+        return { startDate: monthStartStr, endDate: todayStr };
+      case 'CUSTOM':
+      default: {
+        const s = customFrom || todayStr;
+        const e = customTo || todayStr;
+        return s <= e ? { startDate: s, endDate: e } : { startDate: e, endDate: s };
+      }
+    }
+  }, [datePreset, todayStr, weekStartStr, monthStartStr, customFrom, customTo]);
+
+  const applyPreset = (preset: InventoryDatePreset) => {
+    setDatePreset(preset);
+    if (preset === 'TODAY') {
+      setCustomFrom(todayStr);
+      setCustomTo(todayStr);
+    } else if (preset === 'THIS_WEEK') {
+      setCustomFrom(weekStartStr);
+      setCustomTo(todayStr);
+    } else if (preset === 'THIS_MONTH') {
+      setCustomFrom(monthStartStr);
+      setCustomTo(todayStr);
+    }
+  };
+
+  const handleCustomDateChange = (from: string, to: string) => {
+    setCustomFrom(from);
+    setCustomTo(to);
+    setDatePreset('CUSTOM');
+  };
+
   // Role checks
-  const isVatUser = currentUser?.vatMode === 'VAT' || systemScope === 'official';
-  const isNonVatUser = currentUser?.vatMode === 'NON_VAT' || systemScope === 'cash';
+  const isOfficial = systemScope === 'official';
+  const isCash = systemScope === 'cash';
+  const isVatUser = currentUser?.vatMode === 'VAT' || isOfficial;
+  const isNonVatUser = currentUser?.vatMode === 'NON_VAT' || isCash;
   const isSalesManager = isVatUser || isNonVatUser || (currentUser?.role as string) === 'sales_cashier' || (currentUser?.role as string) === 'sales_manager';
   const isStrictSalesManager = isSalesManager && currentUser?.role !== 'admin' && currentUser?.role !== 'general_manager' && systemScope !== 'merged';
 
-  // Sales count map for sales manager channel
-  const modeSoldMap = useMemo(() => {
-    if (!isStrictSalesManager) return null;
-    const map = new Map<string, number>();
+  // Period-filtered Inventory calculations (defaults to Today)
+  const periodInventory = useMemo(() => {
+    const prodById = new Map<string, typeof products[0]>();
+    const prodBySku = new Map<string, typeof products[0]>();
+    const prodByName = new Map<string, typeof products[0]>();
+
+    for (const p of products) {
+      if (p.isDeleted) continue;
+      prodById.set(String(p.id), p);
+      if (p.sku) prodBySku.set(p.sku.trim().toUpperCase(), p);
+      if (p.name) prodByName.set(p.name.trim().toLowerCase(), p);
+    }
+
+    const prodInPeriod = new Map<string, number>();
+    const prodAfterEnd = new Map<string, number>();
+    for (const b of productionBatches) {
+      if (b.isDeleted || (b.status as string) === 'CANCELLED') continue;
+      const batchChannel = String(b.channel || 'OFFICIAL').toUpperCase();
+      if (isOfficial && batchChannel !== 'OFFICIAL') continue;
+      if (isCash && batchChannel !== 'CASH') continue;
+
+      const d = b.date ? b.date.substring(0, 10) : '';
+      const qty = Number(b.quantityKg) || 0;
+      const p = (b.productId && prodById.get(String(b.productId))) ||
+                (b.productName && prodByName.get(b.productName.trim().toLowerCase()));
+      if (!p) continue;
+      const pId = String(p.id);
+
+      if (!d || (d >= startDate && d <= endDate)) {
+        prodInPeriod.set(pId, (prodInPeriod.get(pId) || 0) + qty);
+      } else if (d > endDate) {
+        prodAfterEnd.set(pId, (prodAfterEnd.get(pId) || 0) + qty);
+      }
+    }
+
+    const soldInPeriod = new Map<string, number>();
+    const soldAfterEnd = new Map<string, number>();
     for (const s of sales) {
       if ((s.status as string) === 'Cancelled' || (s.status as string) === 'CANCELLED' || s.isDeleted) continue;
       if (isVatUser && !(s.paymentChannel === 'BANK' || s.paymentMethod === 'BANK' || s.vatMode === 'VAT' || s.isVat === true)) continue;
       if (isNonVatUser && (s.paymentChannel === 'BANK' || s.paymentMethod === 'BANK' || s.vatMode === 'VAT' || s.isVat === true)) continue;
-      for (const it of (s.items || [])) {
-        const qty = Number(it.qty) || 0;
-        if (it.sku) map.set(it.sku.toUpperCase(), (map.get(it.sku.toUpperCase()) || 0) + qty);
-        if (it.productId) map.set(String(it.productId), (map.get(String(it.productId)) || 0) + qty);
+
+      const d = s.date ? s.date.substring(0, 10) : '';
+      for (const item of (s.items || [])) {
+        const qty = Number(item.qty) || 0;
+        const p = (item.productId && prodById.get(String(item.productId))) ||
+                  (item.sku && prodBySku.get(item.sku.trim().toUpperCase())) ||
+                  (item.name && prodByName.get(item.name.trim().toLowerCase()));
+        if (!p) continue;
+        const pId = String(p.id);
+
+        if (!d || (d >= startDate && d <= endDate)) {
+          soldInPeriod.set(pId, (soldInPeriod.get(pId) || 0) + qty);
+        } else if (d > endDate) {
+          soldAfterEnd.set(pId, (soldAfterEnd.get(pId) || 0) + qty);
+        }
       }
     }
-    return map;
-  }, [sales, isStrictSalesManager, isVatUser, isNonVatUser]);
+
+    return inventory.map(item => {
+      const cleanId = String(item.id).replace(/^inv-/, '');
+      const prod = prodById.get(cleanId) || prodBySku.get((item.sku || '').trim().toUpperCase());
+      const pId = prod ? String(prod.id) : cleanId;
+
+      const produced = prodInPeriod.get(pId) || 0;
+      const directSold = soldInPeriod.get(pId) || 0;
+      const coverUsed = prod?.is_cover && prod.parent_product_id
+        ? (soldInPeriod.get(String(prod.parent_product_id)) || 0)
+        : 0;
+      const sold = directSold + coverUsed;
+
+      const afterProd = prodAfterEnd.get(pId) || 0;
+      const afterDirectSold = soldAfterEnd.get(pId) || 0;
+      const afterCoverSold = prod?.is_cover && prod.parent_product_id
+        ? (soldAfterEnd.get(String(prod.parent_product_id)) || 0)
+        : 0;
+      const afterSold = afterDirectSold + afterCoverSold;
+
+      const closingAtEnd = item.available - (afterProd - afterSold);
+      const openingStock = closingAtEnd - (produced - sold);
+
+      return {
+        ...item,
+        openingStock,
+        produced,
+        sold,
+        available: item.available,
+      };
+    });
+  }, [inventory, products, productionBatches, sales, startDate, endDate, isOfficial, isCash, isVatUser, isNonVatUser]);
 
   // Adjustment Modal State
   const [adjustingItem, setAdjustingItem] = useState<InventoryRecord | null>(null);
   const [targetStockQty, setTargetStockQty] = useState<string>('0');
   const [adjustReason, setAdjustReason] = useState<string>('Physical Count Audit');
 
-  const filtered = inventory.filter((item) => {
+  const filtered = periodInventory.filter((item) => {
     const matchCat = filterCategory === 'ALL' || item.category === filterCategory;
     const matchStat = filterStatus === 'ALL' || item.status === filterStatus;
     const matchSearch =
@@ -48,12 +176,12 @@ export const InventoryView: React.FC = () => {
     return matchCat && matchStat && matchSearch;
   });
 
-  const totalSKUs = inventory.length;
-  const totalAvailable = inventory.reduce((acc, i) => acc + i.available, 0);
-  const lowStockCount = inventory.filter((i) => i.status === 'LOW STOCK').length;
-  const outOfStockCount = inventory.filter((i) => i.status === 'OUT OF STOCK').length;
+  const totalSKUs = periodInventory.length;
+  const totalAvailable = periodInventory.reduce((acc, i) => acc + i.available, 0);
+  const lowStockCount = periodInventory.filter((i) => i.status === 'LOW STOCK').length;
+  const outOfStockCount = periodInventory.filter((i) => i.status === 'OUT OF STOCK').length;
 
-  const categories = Array.from(new Set(inventory.map((i) => i.category)));
+  const categories = Array.from(new Set(periodInventory.map((i) => i.category)));
 
   const handleApplyAdjustment = (e: React.FormEvent) => {
     e.preventDefault();
@@ -137,6 +265,57 @@ export const InventoryView: React.FC = () => {
           <div className="w-10 h-10 bg-rose-50 rounded flex items-center justify-center text-[#ba1a1a]">
             <WarningTriangle className="w-5 h-5" />
           </div>
+        </div>
+      </div>
+
+      {/* Date Period Filter Bar (Default: Today) */}
+      <div className="bg-white border border-[#c5c6cd] p-3 flex flex-wrap justify-between items-center gap-3">
+        <div className="flex flex-wrap items-center gap-2">
+          <Calendar className="w-4 h-4 text-[#45474c]" />
+          <span className="text-xs font-bold text-[#091426]">Period:</span>
+          {[
+            { id: 'TODAY', label: 'Today' },
+            { id: 'THIS_WEEK', label: 'This Week' },
+            { id: 'THIS_MONTH', label: 'This Month' },
+            { id: 'CUSTOM', label: 'Range' },
+          ].map((preset) => (
+            <button
+              key={preset.id}
+              type="button"
+              onClick={() => applyPreset(preset.id as InventoryDatePreset)}
+              className={`px-2.5 py-1 text-[11px] font-bold rounded transition-colors cursor-pointer ${
+                datePreset === preset.id
+                  ? 'bg-[#091426] text-white shadow-2xs'
+                  : 'bg-[#eef4ff] text-[#45474c] hover:bg-[#dbe9ff]'
+              }`}
+            >
+              {preset.label}
+            </button>
+          ))}
+        </div>
+
+        <div className="flex flex-wrap items-center gap-2 text-xs">
+          <div className="flex items-center gap-1 bg-slate-50 border border-[#c5c6cd] rounded px-2 py-0.5">
+            <span className="text-[10px] text-slate-500 font-semibold uppercase">From:</span>
+            <input
+              type="date"
+              value={customFrom}
+              onChange={(e) => handleCustomDateChange(e.target.value, customTo)}
+              className="text-xs font-mono-data bg-transparent text-slate-800 focus:outline-none cursor-pointer"
+            />
+          </div>
+          <div className="flex items-center gap-1 bg-slate-50 border border-[#c5c6cd] rounded px-2 py-0.5">
+            <span className="text-[10px] text-slate-500 font-semibold uppercase">To:</span>
+            <input
+              type="date"
+              value={customTo}
+              onChange={(e) => handleCustomDateChange(customFrom, e.target.value)}
+              className="text-xs font-mono-data bg-transparent text-slate-800 focus:outline-none cursor-pointer"
+            />
+          </div>
+          <span className="text-[11px] font-mono-data font-bold text-sky-900 bg-sky-50 px-2 py-1 rounded border border-sky-200">
+            {startDate} to {endDate}
+          </span>
         </div>
       </div>
 

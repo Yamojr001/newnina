@@ -16,11 +16,32 @@ class ProductionController extends Controller
 {
     public function index(Request $request): JsonResponse
     {
+        $channel = $request->attributes->get('channel', 'official');
         $query = ProductionBatch::with('product')->orderBy('date', 'desc')->orderBy('id', 'desc');
 
         $limit = min(max($request->integer('limit', 1000), 1), 5000);
+        $batches = $query->limit($limit)->get();
 
-        return response()->json($query->limit($limit)->get());
+        if ($channel === 'merged') {
+            $batchIds = $batches->pluck('id')->all();
+            $allocTotals = empty($batchIds)
+                ? collect()
+                : ProductionBatchSaleAllocation::query()
+                    ->whereIn('production_batch_id', $batchIds)
+                    ->whereNull('reversed_at')
+                    ->select('production_batch_id', DB::raw('SUM(quantity_kg) as allocated_kg'))
+                    ->groupBy('production_batch_id')
+                    ->pluck('allocated_kg', 'production_batch_id');
+
+            $batches = $batches->map(function ($batch) use ($allocTotals) {
+                $arr = $batch->toArray();
+                $allocated = (float) ($allocTotals[$batch->id] ?? 0);
+                $arr['gross_quantity_kg'] = round((float) $batch->quantity_kg + $allocated, 2);
+                return $arr;
+            });
+        }
+
+        return response()->json($batches);
     }
 
     public function recordBatch(Request $request): JsonResponse

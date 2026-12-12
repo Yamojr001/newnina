@@ -70,6 +70,15 @@ export const ReportsView: React.FC = () => {
   const [stockSearchQuery, setStockSearchQuery] = useState<string>('');
   const [stockCategoryFilter, setStockCategoryFilter] = useState<string>('ALL');
   const [hideZeroMoneyEarned, setHideZeroMoneyEarned] = useState<boolean>(true);
+  const [adminAuditViewMode, setAdminAuditViewMode] = useState<'company' | 'official'>('company');
+  const isCompanyAdminAudit = isMerged && adminAuditViewMode === 'company';
+
+  const handlePrintStockMode = (mode: 'company' | 'official') => {
+    setAdminAuditViewMode(mode);
+    setTimeout(() => {
+      window.print();
+    }, 50);
+  };
 
   // Channel & Role flags - both Official and Cash have full GM report authority
   const isVatUser = isOfficial;
@@ -394,7 +403,8 @@ export const ReportsView: React.FC = () => {
       if (p.name) prodByName.set(p.name.trim().toLowerCase(), p);
     }
 
-    const prodInPeriod = new Map<string, number>();
+    const prodNetInPeriod = new Map<string, number>();
+    const prodGrossInPeriod = new Map<string, number>();
     for (const b of productionBatches) {
       if (b.isDeleted || (b.status as string) === 'CANCELLED') continue;
       const batchChannel = String(b.channel || 'OFFICIAL').toUpperCase();
@@ -402,25 +412,30 @@ export const ReportsView: React.FC = () => {
       if (isCash && batchChannel !== 'CASH') continue;
       const d = normalizeDate(b.date);
       if (d && (d < startDate || d > endDate)) continue;
-      const qty = Number(b.quantityKg) || 0;
+      const netQty = Number(b.quantityKg) || 0;
+      const grossQty = Number(b.grossQuantityKg ?? b.quantityKg) || 0;
 
       const p = (b.productId && prodById.get(String(b.productId))) ||
                 (b.productName && prodByName.get(b.productName.trim().toLowerCase()));
       if (p) {
         const pId = String(p.id);
-        prodInPeriod.set(pId, (prodInPeriod.get(pId) || 0) + qty);
+        prodNetInPeriod.set(pId, (prodNetInPeriod.get(pId) || 0) + netQty);
+        prodGrossInPeriod.set(pId, (prodGrossInPeriod.get(pId) || 0) + grossQty);
       }
     }
 
-    const soldInPeriod = new Map<string, number>();
-    const revenueInPeriod = new Map<string, number>();
+    const soldOfficialInPeriod = new Map<string, number>();
+    const soldCashInPeriod = new Map<string, number>();
+    const revOfficialInPeriod = new Map<string, number>();
+    const revCashInPeriod = new Map<string, number>();
 
     for (const s of sales) {
       if ((s.status as string) === 'Cancelled' || (s.status as string) === 'CANCELLED' || s.isDeleted) continue;
       const d = normalizeDate(s.date);
       if (d && (d < startDate || d > endDate)) continue;
-      if (isVatUser && !(s.paymentChannel === 'BANK' || s.paymentMethod === 'BANK' || s.vatMode === 'VAT' || s.isVat === true)) continue;
-      if (isNonVatUser && (s.paymentChannel === 'BANK' || s.paymentMethod === 'BANK' || s.vatMode === 'VAT' || s.isVat === true)) continue;
+      const isOfficialSale = s.paymentChannel === 'BANK' || s.paymentMethod === 'BANK' || s.vatMode === 'VAT' || s.isVat === true;
+      if (isVatUser && !isOfficialSale) continue;
+      if (isNonVatUser && isOfficialSale) continue;
 
       for (const item of (s.items || [])) {
         const qty = Number(item.qty) || 0;
@@ -432,8 +447,13 @@ export const ReportsView: React.FC = () => {
 
         if (p) {
           const pId = String(p.id);
-          soldInPeriod.set(pId, (soldInPeriod.get(pId) || 0) + qty);
-          revenueInPeriod.set(pId, (revenueInPeriod.get(pId) || 0) + revenue);
+          if (isOfficialSale) {
+            soldOfficialInPeriod.set(pId, (soldOfficialInPeriod.get(pId) || 0) + qty);
+            revOfficialInPeriod.set(pId, (revOfficialInPeriod.get(pId) || 0) + revenue);
+          } else {
+            soldCashInPeriod.set(pId, (soldCashInPeriod.get(pId) || 0) + qty);
+            revCashInPeriod.set(pId, (revCashInPeriod.get(pId) || 0) + revenue);
+          }
         }
       }
     }
@@ -441,16 +461,34 @@ export const ReportsView: React.FC = () => {
     return products.filter(p => !p.isDeleted).map(p => {
       const pIdStr = String(p.id);
 
-      const produced = prodInPeriod.get(pIdStr) || 0;
-      const directSold = soldInPeriod.get(pIdStr) || 0;
+      const producedNet = prodNetInPeriod.get(pIdStr) || 0;
+      const producedGross = prodGrossInPeriod.get(pIdStr) || 0;
       const parentProduct = p.parent_product_id
         ? prodById.get(String(p.parent_product_id))
         : undefined;
-      const coverUsedWithParent = p.is_cover && parentProduct
-        ? soldInPeriod.get(String(parentProduct.id)) || 0
+      const directOfficialSold = soldOfficialInPeriod.get(pIdStr) || 0;
+      const directCashSold = soldCashInPeriod.get(pIdStr) || 0;
+      const coverOfficialUsed = p.is_cover && parentProduct
+        ? (soldOfficialInPeriod.get(String(parentProduct.id)) || 0)
         : 0;
-      const sold = directSold + coverUsedWithParent;
-      const moneyEarned = revenueInPeriod.get(pIdStr) || 0;
+      const coverCashUsed = p.is_cover && parentProduct
+        ? (soldCashInPeriod.get(String(parentProduct.id)) || 0)
+        : 0;
+
+      const soldOfficial = directOfficialSold + coverOfficialUsed;
+      const soldCash = directCashSold + coverCashUsed;
+      const soldTotal = soldOfficial + soldCash;
+      const revOfficial = revOfficialInPeriod.get(pIdStr) || 0;
+      const revCash = revCashInPeriod.get(pIdStr) || 0;
+
+      const produced = isCompanyAdminAudit ? producedGross : producedNet;
+      const sold = isCompanyAdminAudit
+        ? soldTotal
+        : ((isOfficial || (isMerged && adminAuditViewMode === 'official')) ? soldOfficial : soldCash);
+      const moneyEarned = isCompanyAdminAudit
+        ? (revOfficial + revCash)
+        : ((isOfficial || (isMerged && adminAuditViewMode === 'official')) ? revOfficial : revCash);
+
       const available = Number(p.official_stock !== undefined ? p.official_stock : p.stockQuantity) || 0;
       const netMovement = produced - sold;
       const opening = available - netMovement;
@@ -472,6 +510,8 @@ export const ReportsView: React.FC = () => {
         location: p.location || 'Factory Store Bay A',
         opening,
         produced,
+        soldCash,
+        soldOfficial,
         sold,
         netMovement,
         available,
@@ -480,7 +520,7 @@ export const ReportsView: React.FC = () => {
         status
       };
     });
-  }, [products, productionBatches, sales, startDate, endDate, isVatUser, isNonVatUser, isOfficial, isCash, isMerged]);
+  }, [products, productionBatches, sales, startDate, endDate, isVatUser, isNonVatUser, isOfficial, isCash, isMerged, isCompanyAdminAudit, adminAuditViewMode]);
 
   const filteredStockRows = useMemo(() => {
     return stockReportRows.filter(row => {
@@ -502,6 +542,8 @@ export const ReportsView: React.FC = () => {
 
   const totalStockOpening = filteredStockRows.reduce((sum, r) => sum + r.opening, 0);
   const totalStockProduced = filteredStockRows.reduce((sum, r) => sum + r.produced, 0);
+  const totalStockSoldCash = filteredStockRows.reduce((sum, r) => sum + r.soldCash, 0);
+  const totalStockSoldOfficial = filteredStockRows.reduce((sum, r) => sum + r.soldOfficial, 0);
   const totalStockSold = filteredStockRows.reduce((sum, r) => sum + r.sold, 0);
   const totalStockAvailable = filteredStockRows.reduce((sum, r) => sum + r.available, 0);
   const totalStockMoneyEarned = filteredStockRows.reduce((sum, r) => sum + r.moneyEarned, 0);
@@ -532,22 +574,42 @@ export const ReportsView: React.FC = () => {
       link.click();
       document.body.removeChild(link);
     } else if (activeReportSection === 'stock') {
-      const headers = ['SKU Code', 'Item Description', 'Product Type', 'Parent Product', 'Category', 'Location', `Opening Stock (${startDate})`, `Remaining Stock (${endDate})`, 'Produced in Period', 'Sold / Used in Period', 'Money Earned (NGN)', 'Stock Status'];
-      
-      const rows = filteredStockRows.map(r => [
-        r.sku,
-        `"${r.name.replace(/"/g, '""')}"`,
-        r.isCover ? 'Cover' : 'Product',
-        r.parentSku ? `"${`${r.parentSku} — ${r.parentName}`.replace(/"/g, '""')}"` : '',
-        r.category,
-        r.location,
-        r.opening,
-        r.available,
-        r.produced,
-        r.sold,
-        r.moneyEarned.toFixed(2),
-        r.status
-      ]);
+      const headers = isCompanyAdminAudit
+        ? ['SKU Code', 'Item Description', 'Product Type', 'Parent Product', 'Category', 'Location', `Opening Stock (${startDate})`, 'Produced in Period', 'Sold (Cash)', 'Sold (Official)', 'Total Sold', `Remaining Stock (${endDate})`, 'Money Earned (NGN)', 'Stock Status']
+        : ['SKU Code', 'Item Description', 'Product Type', 'Parent Product', 'Category', 'Location', `Opening Stock (${startDate})`, `Remaining Stock (${endDate})`, 'Produced in Period', 'Sold / Used in Period', 'Money Earned (NGN)', 'Stock Status'];
+
+      const rows = filteredStockRows.map(r => isCompanyAdminAudit
+        ? [
+            r.sku,
+            `"${r.name.replace(/"/g, '""')}"`,
+            r.isCover ? 'Cover' : 'Product',
+            r.parentSku ? `"${`${r.parentSku} — ${r.parentName}`.replace(/"/g, '""')}"` : '',
+            r.category,
+            r.location,
+            r.opening,
+            r.produced,
+            r.soldCash,
+            r.soldOfficial,
+            r.sold,
+            r.available,
+            r.moneyEarned.toFixed(2),
+            r.status
+          ]
+        : [
+            r.sku,
+            `"${r.name.replace(/"/g, '""')}"`,
+            r.isCover ? 'Cover' : 'Product',
+            r.parentSku ? `"${`${r.parentSku} — ${r.parentName}`.replace(/"/g, '""')}"` : '',
+            r.category,
+            r.location,
+            r.opening,
+            r.available,
+            r.produced,
+            r.sold,
+            r.moneyEarned.toFixed(2),
+            r.status
+          ]
+      );
       const csvContent = 'data:text/csv;charset=utf-8,' + [headers.join(','), ...rows.map(e => e.join(','))].join('\n');
       const encodedUri = encodeURI(csvContent);
       const link = document.createElement('a');
@@ -597,13 +659,34 @@ export const ReportsView: React.FC = () => {
             EXPORT EXCEL (CSV)
           </button>
 
-          <button
-            onClick={handlePrint}
-            className="px-3 py-1.5 bg-[#091426] text-white text-xs font-bold rounded flex items-center gap-1.5 hover:bg-[#122442] transition-colors uppercase tracking-wider cursor-pointer"
-          >
-            <Printer className="w-3.5 h-3.5" />
-            PRINT REPORT
-          </button>
+          {isMerged && activeReportSection === 'stock' ? (
+            <>
+              <button
+                type="button"
+                onClick={() => handlePrintStockMode('company')}
+                className="px-3 py-1.5 bg-[#091426] text-white text-xs font-bold rounded flex items-center gap-1.5 hover:bg-[#122442] transition-colors uppercase tracking-wider cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                PRINT COMPANY VIEW
+              </button>
+              <button
+                type="button"
+                onClick={() => handlePrintStockMode('official')}
+                className="px-3 py-1.5 bg-slate-700 text-white text-xs font-bold rounded flex items-center gap-1.5 hover:bg-slate-800 transition-colors uppercase tracking-wider cursor-pointer"
+              >
+                <Printer className="w-3.5 h-3.5" />
+                PRINT OFFICIAL VIEW
+              </button>
+            </>
+          ) : (
+            <button
+              onClick={handlePrint}
+              className="px-3 py-1.5 bg-[#091426] text-white text-xs font-bold rounded flex items-center gap-1.5 hover:bg-[#122442] transition-colors uppercase tracking-wider cursor-pointer"
+            >
+              <Printer className="w-3.5 h-3.5" />
+              PRINT REPORT
+            </button>
+          )}
         </div>
       </div>
 
@@ -752,15 +835,40 @@ export const ReportsView: React.FC = () => {
 
         {activeReportSection === 'stock' && (
           <div className="w-full pt-2 border-t border-slate-200 flex flex-wrap items-center justify-between gap-3">
-            <label className="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer select-none">
-              <input
-                type="checkbox"
-                checked={hideZeroMoneyEarned}
-                onChange={(e) => setHideZeroMoneyEarned(e.target.checked)}
-                className="w-4 h-4 rounded border-slate-300 text-[#091426] focus:ring-0 cursor-pointer"
-              />
-              <span>Only show sold products and covers used</span>
-            </label>
+            <div className="flex flex-wrap items-center gap-4">
+              {isMerged && (
+                <div className="inline-flex rounded border border-[#c5c6cd] bg-slate-50 p-0.5 text-[11px] font-bold">
+                  <button
+                    type="button"
+                    onClick={() => setAdminAuditViewMode('company')}
+                    className={`px-2.5 py-1 rounded transition-colors cursor-pointer ${
+                      adminAuditViewMode === 'company' ? 'bg-[#091426] text-white' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Company View (Admin)
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => setAdminAuditViewMode('official')}
+                    className={`px-2.5 py-1 rounded transition-colors cursor-pointer ${
+                      adminAuditViewMode === 'official' ? 'bg-[#091426] text-white' : 'text-slate-600 hover:text-slate-900'
+                    }`}
+                  >
+                    Official Stock View
+                  </button>
+                </div>
+              )}
+
+              <label className="flex items-center gap-2 text-xs font-bold text-slate-700 cursor-pointer select-none">
+                <input
+                  type="checkbox"
+                  checked={hideZeroMoneyEarned}
+                  onChange={(e) => setHideZeroMoneyEarned(e.target.checked)}
+                  className="w-4 h-4 rounded border-slate-300 text-[#091426] focus:ring-0 cursor-pointer"
+                />
+                <span>Only show sold products and covers used</span>
+              </label>
+            </div>
 
             <div className="flex items-center gap-3">
               <div className="flex items-center gap-1.5 border border-[#c5c6cd] rounded px-2.5 py-1 bg-white">
@@ -1406,7 +1514,7 @@ export const ReportsView: React.FC = () => {
               </div>
               <div className="text-right">
                 <span className="inline-block bg-[#091426] text-white text-[9px] font-bold px-2 py-0.5 rounded uppercase tracking-wider mb-0.5">
-                  AUDITED STOCK REPORT
+                  {isMerged ? (adminAuditViewMode === 'company' ? 'AUDITED STOCK REPORT (COMPANY VIEW)' : 'AUDITED STOCK REPORT (OFFICIAL VIEW)') : 'AUDITED STOCK REPORT'}
                 </span>
                 <p className="font-mono-data text-[10px] font-bold text-slate-900">
                   {startDate} to {endDate} ({datePreset})
@@ -1440,9 +1548,21 @@ export const ReportsView: React.FC = () => {
                     <th className="p-3 no-print">SKU Code</th>
                     <th className="p-3">Item Description</th>
                     <th className="p-3 text-right text-slate-700">Opening</th>
-                    <th className="p-3 text-right font-black text-slate-900">Remaining</th>
-                    <th className="p-3 text-right text-emerald-800">Produced</th>
-                    <th className="p-3 text-right text-rose-800">Sold / Used</th>
+                    {isCompanyAdminAudit ? (
+                      <>
+                        <th className="p-3 text-right text-emerald-800">Produced</th>
+                        <th className="p-3 text-right text-amber-800">Sold (Cash)</th>
+                        <th className="p-3 text-right text-sky-800">Sold (Official)</th>
+                        <th className="p-3 text-right text-rose-800">Total Sold</th>
+                        <th className="p-3 text-right font-black text-slate-900">Remaining</th>
+                      </>
+                    ) : (
+                      <>
+                        <th className="p-3 text-right font-black text-slate-900">Remaining</th>
+                        <th className="p-3 text-right text-emerald-800">Produced</th>
+                        <th className="p-3 text-right text-rose-800">Sold / Used</th>
+                      </>
+                    )}
                     <th className="p-3 text-right font-black text-sky-900">
                       Money Earned
                     </th>
@@ -1452,12 +1572,12 @@ export const ReportsView: React.FC = () => {
                 <tbody className="divide-y divide-[#c5c6cd]/40 font-mono-data text-xs">
                   {filteredStockRows.length === 0 ? (
                     <tr>
-                      <td colSpan={8} className="print:hidden p-8 text-center text-slate-400 font-sans italic">
+                      <td colSpan={isCompanyAdminAudit ? 10 : 8} className="print:hidden p-8 text-center text-slate-400 font-sans italic">
                         {hideZeroMoneyEarned
                           ? 'No products or covers were sold/used in this period.'
                           : 'No product inventory matches the selected criteria.'}
                       </td>
-                      <td colSpan={6} className="hidden print:table-cell p-8 text-center text-slate-400 font-sans italic">
+                      <td colSpan={isCompanyAdminAudit ? 8 : 6} className="hidden print:table-cell p-8 text-center text-slate-400 font-sans italic">
                         {hideZeroMoneyEarned 
                           ? 'No products with sales revenue recorded in this period.' 
                           : 'No product inventory matches the selected criteria.'}
@@ -1477,19 +1597,45 @@ export const ReportsView: React.FC = () => {
                             <span>{row.opening.toLocaleString()}</span>
                           )}
                         </td>
-                        <td className="p-3 text-right font-black text-sm bg-slate-50/70">
-                          {row.available < 0 ? (
-                            <span className="text-rose-700">-{Math.abs(row.available).toLocaleString()}</span>
-                          ) : (
-                            <span className="text-[#091426]">{row.available.toLocaleString()}</span>
-                          )}
-                        </td>
-                        <td className="p-3 text-right font-semibold text-emerald-800">
-                          +{row.produced.toLocaleString()}
-                        </td>
-                        <td className="p-3 text-right font-bold text-[#ba1a1a]">
-                          {row.sold.toLocaleString()}
-                        </td>
+                        {isCompanyAdminAudit ? (
+                          <>
+                            <td className="p-3 text-right font-semibold text-emerald-800">
+                              +{row.produced.toLocaleString()}
+                            </td>
+                            <td className="p-3 text-right font-semibold text-amber-800">
+                              {row.soldCash.toLocaleString()}
+                            </td>
+                            <td className="p-3 text-right font-semibold text-sky-900">
+                              {row.soldOfficial.toLocaleString()}
+                            </td>
+                            <td className="p-3 text-right font-bold text-[#ba1a1a]">
+                              {row.sold.toLocaleString()}
+                            </td>
+                            <td className="p-3 text-right font-black text-sm bg-slate-50/70">
+                              {row.available < 0 ? (
+                                <span className="text-rose-700">-{Math.abs(row.available).toLocaleString()}</span>
+                              ) : (
+                                <span className="text-[#091426]">{row.available.toLocaleString()}</span>
+                              )}
+                            </td>
+                          </>
+                        ) : (
+                          <>
+                            <td className="p-3 text-right font-black text-sm bg-slate-50/70">
+                              {row.available < 0 ? (
+                                <span className="text-rose-700">-{Math.abs(row.available).toLocaleString()}</span>
+                              ) : (
+                                <span className="text-[#091426]">{row.available.toLocaleString()}</span>
+                              )}
+                            </td>
+                            <td className="p-3 text-right font-semibold text-emerald-800">
+                              +{row.produced.toLocaleString()}
+                            </td>
+                            <td className="p-3 text-right font-bold text-[#ba1a1a]">
+                              {row.sold.toLocaleString()}
+                            </td>
+                          </>
+                        )}
                         <td className="p-3 text-right font-black text-sm text-[#091426] bg-emerald-50/40">
                           ₦{row.moneyEarned.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </td>
@@ -1519,15 +1665,37 @@ export const ReportsView: React.FC = () => {
                     <td className="p-3 text-right font-black text-base text-slate-700">
                       {totalStockOpening.toLocaleString()}
                     </td>
-                    <td className="p-3 text-right font-black text-base text-[#091426]">
-                      {totalStockAvailable.toLocaleString()}
-                    </td>
-                    <td className="p-3 text-right font-black text-base text-emerald-900">
-                      +{totalStockProduced.toLocaleString()}
-                    </td>
-                    <td className="p-3 text-right text-rose-800">
-                      -{totalStockSold.toLocaleString()}
-                    </td>
+                    {isCompanyAdminAudit ? (
+                      <>
+                        <td className="p-3 text-right font-black text-base text-emerald-900">
+                          +{totalStockProduced.toLocaleString()}
+                        </td>
+                        <td className="p-3 text-right font-bold text-amber-900">
+                          {totalStockSoldCash.toLocaleString()}
+                        </td>
+                        <td className="p-3 text-right font-bold text-sky-900">
+                          {totalStockSoldOfficial.toLocaleString()}
+                        </td>
+                        <td className="p-3 text-right text-rose-800">
+                          -{totalStockSold.toLocaleString()}
+                        </td>
+                        <td className="p-3 text-right font-black text-base text-[#091426]">
+                          {totalStockAvailable.toLocaleString()}
+                        </td>
+                      </>
+                    ) : (
+                      <>
+                        <td className="p-3 text-right font-black text-base text-[#091426]">
+                          {totalStockAvailable.toLocaleString()}
+                        </td>
+                        <td className="p-3 text-right font-black text-base text-emerald-900">
+                          +{totalStockProduced.toLocaleString()}
+                        </td>
+                        <td className="p-3 text-right text-rose-800">
+                          -{totalStockSold.toLocaleString()}
+                        </td>
+                      </>
+                    )}
                     <td className="p-3 text-right font-black text-base text-emerald-900">
                       ₦{totalStockMoneyEarned.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>

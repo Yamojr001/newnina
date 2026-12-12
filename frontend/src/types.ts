@@ -245,6 +245,7 @@ export interface ProductionBatch {
   productName: string;
   line: string; // e.g. "Line 1"
   quantityKg: number;
+  grossQuantityKg?: number;
   costPerUnitNaira: number;
   supervisorName: string;
   remarks: string;
