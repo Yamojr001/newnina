@@ -201,6 +201,7 @@ export interface Transaction {
   vatMode?: 'VAT' | 'NON_VAT';
   amountPaid?: number;
   debtAmount?: number;
+  changeDue?: number;
   cashierName: string;
   items: SaleCartItem[];
   subtotal: number;

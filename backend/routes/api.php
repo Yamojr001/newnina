@@ -93,6 +93,7 @@ Route::middleware(['auth:sanctum'])->group(function () {
         Route::get('/transactions/{id}', [TransactionController::class, 'show']);
         Route::post('/transactions', [TransactionController::class, 'processSale']);
         Route::put('/transactions/{id}', [TransactionController::class, 'update']);
+        Route::delete('/transactions/{id}', [TransactionController::class, 'destroy']);
 
         // Expenses
         Route::get('/expenses', [ExpenseController::class, 'index']);

@@ -1,4 +1,5 @@
 import React, { useState, useEffect, useMemo } from 'react';
+import { appliedSalePayment, outstandingSaleBalance } from '../../utils/saleAccounting';
 import { useERP } from '../../context/ERPContext';
 import { formatCustomerBalance } from '../../utils/customerBalance';
 import { Transaction } from '../../types';
@@ -1093,7 +1094,7 @@ export const SalesPOSView: React.FC = () => {
                 </tr>
               ) : (
                 filteredSalesHistory.map(sale => {
-                  const isDebt = sale.settlementStatus === 'DEBT' || sale.paymentMethod === 'CREDIT' || (sale.debtAmount && sale.debtAmount > 0) || (sale.grandTotal - (sale.amountPaid || 0) > 0.01);
+                  const isDebt = sale.settlementStatus === 'DEBT' || sale.paymentMethod === 'CREDIT' || (sale.debtAmount && sale.debtAmount > 0) || outstandingSaleBalance(sale.grandTotal, sale.amountPaid, sale.changeDue) > 0.01;
                   const isSubmitted = sale.submissionStatus === 'SUBMITTED';
 
                   return (
@@ -1107,7 +1108,7 @@ export const SalesPOSView: React.FC = () => {
                             ? 'bg-rose-100 text-rose-900 border border-rose-200'
                             : 'bg-emerald-100 text-emerald-900 border border-emerald-200'
                         }`}>
-                          {isDebt ? ((sale.amountPaid || 0) > 0 ? 'PARTIAL (DEBT)' : 'ON CREDIT (DEBT)') : 'PAID ON SPOT'}
+                          {isDebt ? (appliedSalePayment(sale.amountPaid, sale.changeDue) > 0 ? 'PARTIAL (DEBT)' : 'ON CREDIT (DEBT)') : 'PAID ON SPOT'}
                         </span>
                       </td>
                       <td className="px-3 py-2.5 border-r border-slate-100 text-center">
@@ -1123,7 +1124,7 @@ export const SalesPOSView: React.FC = () => {
                       </td>
                       <td className="px-3 py-2.5 text-right font-bold text-slate-700 border-r border-slate-100">{sale.items.length} items</td>
                       <td className="px-3 py-2.5 text-right font-bold text-emerald-700 border-r border-slate-100">
-                        ₦{(sale.amountPaid || 0).toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+                        ₦{appliedSalePayment(sale.amountPaid, sale.changeDue).toLocaleString('en-NG', { minimumFractionDigits: 2 })}
                       </td>
                       <td className="px-3 py-2.5 text-right font-extrabold text-[#091426] border-r border-slate-100">
                         ₦{(sale.grandTotal || 0).toLocaleString('en-NG', { minimumFractionDigits: 2 })}
@@ -1528,10 +1529,7 @@ export const SalesPOSView: React.FC = () => {
             customers={customers}
             products={products}
             onClose={() => setEditingSale(null)}
-            onSave={(saleId, updated) => {
-              updateSale(saleId, updated);
-              setEditingSale(null);
-            }}
+            onSave={(saleId, updated) => updateSale(saleId, updated)}
           />
         </ErrorBoundary>
       )}

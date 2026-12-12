@@ -1,13 +1,14 @@
 import React, { useState } from 'react';
 import { Transaction, SaleCartItem, Customer, Product } from '../../types';
 import { Trash, CheckCircle, Clock, Plus } from 'iconoir-react';
+import { calculateSaleLine, calculateSaleTotals } from '../../utils/saleAccounting';
 
 interface EditSaleModalProps {
   sale: Transaction;
   customers: Customer[];
   products: Product[];
   onClose: () => void;
-  onSave: (saleId: string, updated: Partial<Transaction>) => void;
+  onSave: (saleId: string, updated: Partial<Transaction>) => Promise<void>;
 }
 
 export const EditSaleModal: React.FC<EditSaleModalProps> = ({ 
@@ -27,6 +28,8 @@ export const EditSaleModal: React.FC<EditSaleModalProps> = ({
   );
   const [items, setItems] = useState<SaleCartItem[]>(sale?.items ? sale.items.map(i => ({ ...i })) : []);
   const [amountPaidInput, setAmountPaidInput] = useState<number>(sale?.amountPaid ?? 0);
+  const [isSaving, setIsSaving] = useState(false);
+  const [saveError, setSaveError] = useState('');
 
   // Add Item form state
   const [selectedProductId, setSelectedProductId] = useState<string>('');
@@ -37,11 +40,17 @@ export const EditSaleModal: React.FC<EditSaleModalProps> = ({
   const isVat = sale?.isVat ?? (sale?.paymentChannel === 'BANK' || sale?.vatMode === 'VAT');
 
   // Recalculations
-  const rawSubtotal = items.reduce((acc, i) => acc + ((i.qty || 0) * (i.unitPrice || 0)), 0);
-  const totalDiscount = items.reduce((acc, i) => acc + ((i.qty || 0) * (i.unitPrice || 0) * ((i.discountPercent || 0) / 100)), 0);
+  const calculation = calculateSaleTotals(items.map(item => ({
+    quantity: item.qty || 0,
+    unitPrice: item.unitPrice || 0,
+    discountPercent: item.discountPercent || 0,
+    vatRate: isVat ? 0.075 : 0,
+  })));
+  const rawSubtotal = calculation.subtotal;
+  const totalDiscount = calculation.discountAmount;
   const taxableSubtotal = rawSubtotal - totalDiscount;
-  const vatTotal = isVat ? taxableSubtotal * 0.075 : 0;
-  const grandTotal = taxableSubtotal + vatTotal;
+  const vatTotal = calculation.vatAmount;
+  const grandTotal = calculation.payableAmount;
 
   const isDebt = settlementStatus === 'DEBT';
   const effectiveAmountPaid = isDebt ? Math.min(amountPaidInput, grandTotal) : grandTotal;
@@ -64,8 +73,9 @@ export const EditSaleModal: React.FC<EditSaleModalProps> = ({
     const unitPrice = newPrice >= 0 ? newPrice : (prod.unitPrice ?? 0);
     const qty = newQty > 0 ? newQty : 1;
     const discountPercent = newDiscount >= 0 ? newDiscount : 0;
-    const total = qty * unitPrice;
-    const payable = (total * (1 - discountPercent / 100)) * (1 + (isVat ? 0.075 : 0));
+    const line = calculateSaleLine({ quantity: qty, unitPrice, discountPercent, vatRate: isVat ? 0.075 : 0 });
+    const total = line.subtotal;
+    const payable = line.payableAmount;
 
     const newItem: SaleCartItem = {
       productId: prod.id,
@@ -90,8 +100,14 @@ export const EditSaleModal: React.FC<EditSaleModalProps> = ({
     setItems(prev => {
       const next = [...prev];
       const cur = next[index];
-      const total = validQty * cur.unitPrice;
-      const payable = (total * (1 - (cur.discountPercent || 0) / 100)) * (1 + (isVat ? 0.075 : 0));
+      const line = calculateSaleLine({
+        quantity: validQty,
+        unitPrice: cur.unitPrice,
+        discountPercent: cur.discountPercent || 0,
+        vatRate: isVat ? 0.075 : 0,
+      });
+      const total = line.subtotal;
+      const payable = line.payableAmount;
       next[index] = { ...cur, qty: validQty, total, payable };
       return next;
     });
@@ -102,8 +118,14 @@ export const EditSaleModal: React.FC<EditSaleModalProps> = ({
     setItems(prev => {
       const next = [...prev];
       const cur = next[index];
-      const total = cur.qty * validPrice;
-      const payable = (total * (1 - (cur.discountPercent || 0) / 100)) * (1 + (isVat ? 0.075 : 0));
+      const line = calculateSaleLine({
+        quantity: cur.qty,
+        unitPrice: validPrice,
+        discountPercent: cur.discountPercent || 0,
+        vatRate: isVat ? 0.075 : 0,
+      });
+      const total = line.subtotal;
+      const payable = line.payableAmount;
       next[index] = { ...cur, unitPrice: validPrice, total, payable };
       return next;
     });
@@ -114,9 +136,13 @@ export const EditSaleModal: React.FC<EditSaleModalProps> = ({
     setItems(prev => {
       const next = [...prev];
       const cur = next[index];
-      const total = cur.qty * cur.unitPrice;
-      const payable = (total * (1 - validDisc / 100)) * (1 + (isVat ? 0.075 : 0));
-      next[index] = { ...cur, discountPercent: validDisc, payable };
+      const line = calculateSaleLine({
+        quantity: cur.qty,
+        unitPrice: cur.unitPrice,
+        discountPercent: validDisc,
+        vatRate: isVat ? 0.075 : 0,
+      });
+      next[index] = { ...cur, discountPercent: validDisc, total: line.subtotal, payable: line.payableAmount };
       return next;
     });
   };
@@ -133,7 +159,7 @@ export const EditSaleModal: React.FC<EditSaleModalProps> = ({
     setItems(prev => prev.filter((_, idx) => idx !== index));
   };
 
-  const handleSubmit = (e: React.FormEvent) => {
+  const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (items.length === 0) {
       alert('Sale checkout must contain at least one item. Please add a product before saving.');
@@ -166,8 +192,16 @@ export const EditSaleModal: React.FC<EditSaleModalProps> = ({
       payableWords: `NAIRA ${Math.round(grandTotal)} ONLY.`
     };
 
-    onSave(sale.id, updatedSale);
-    onClose();
+    setIsSaving(true);
+    setSaveError('');
+    try {
+      await onSave(sale.id, updatedSale);
+      onClose();
+    } catch (error) {
+      console.error('[EditSaleModal] Failed to save sale:', error);
+      setSaveError(error instanceof Error ? error.message : 'Unable to save sale changes.');
+      setIsSaving(false);
+    }
   };
 
   return (
@@ -192,6 +226,11 @@ export const EditSaleModal: React.FC<EditSaleModalProps> = ({
         </div>
 
         <form onSubmit={handleSubmit} className="space-y-4 text-xs overflow-y-auto flex-1 pr-1">
+          {saveError && (
+            <div role="alert" className="rounded border border-rose-300 bg-rose-50 p-2 text-rose-800">
+              {saveError}
+            </div>
+          )}
           {/* Client Name & NULL Toggle */}
           <div className="space-y-2 p-3 bg-slate-50 border border-slate-200 rounded-md">
             <div className="flex items-center justify-between">
@@ -524,9 +563,10 @@ export const EditSaleModal: React.FC<EditSaleModalProps> = ({
             </button>
             <button
               type="submit"
-              className="px-5 py-2 bg-[#091426] hover:bg-[#122442] text-white font-bold rounded shadow-xs cursor-pointer"
+              disabled={isSaving}
+              className="px-5 py-2 bg-[#091426] hover:bg-[#122442] disabled:opacity-50 text-white font-bold rounded shadow-xs cursor-pointer"
             >
-              Save Checkout Changes
+              {isSaving ? 'Saving...' : 'Save Checkout Changes'}
             </button>
           </div>
         </form>

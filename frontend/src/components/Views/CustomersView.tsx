@@ -8,6 +8,7 @@ import { CustomerLedgerModal } from '../Customers/CustomerLedgerModal';
 import { AlterBalanceModal } from '../Customers/AlterBalanceModal';
 import { PaymentVoucherModal } from '../Customers/PaymentVoucherModal';
 import { Plus, Search, Trash, EditPencil, Lock, Key, Bank, Coins, Network } from 'iconoir-react';
+import { appliedSalePayment } from '../../utils/saleAccounting';
 
 export const CustomersView: React.FC = () => {
   const { 
@@ -84,7 +85,7 @@ export const CustomersView: React.FC = () => {
         return !d || (d >= fromDate && d <= toDate);
       });
       const totalPurchase = salesInInterval.reduce((acc, s) => acc + (s.grandTotal || 0), 0);
-      const spotPaymentsInInterval = salesInInterval.reduce((acc, s) => acc + (s.amountPaid || 0), 0);
+      const spotPaymentsInInterval = salesInInterval.reduce((acc, s) => acc + appliedSalePayment(s.amountPaid, s.changeDue), 0);
 
       // Customer direct debt payments in interval
       const custPayments = customerPayments.filter(p => {
@@ -115,7 +116,7 @@ export const CustomersView: React.FC = () => {
         return d && d < fromDate;
       });
       const purchasesBefore = salesBefore.reduce((acc, s) => acc + (s.grandTotal || 0), 0);
-      const spotPaidBefore = salesBefore.reduce((acc, s) => acc + (s.amountPaid || 0), 0);
+      const spotPaidBefore = salesBefore.reduce((acc, s) => acc + appliedSalePayment(s.amountPaid, s.changeDue), 0);
 
       const paymentsBefore = custPayments.filter(p => {
         const d = normalizeDateStr(p.date);

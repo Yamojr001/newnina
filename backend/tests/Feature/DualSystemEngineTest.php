@@ -9,6 +9,7 @@ use App\Models\Customer;
 use App\Models\SystemSetting;
 use App\Models\Transaction;
 use App\Models\ProductionBatch;
+use App\Models\CustomerLedgerEntry;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 
 class DualSystemEngineTest extends TestCase
@@ -307,7 +308,7 @@ class DualSystemEngineTest extends TestCase
         $response->assertStatus(201);
         $this->assertEquals(6, (float) $parent->fresh()->official_stock);
         $this->assertEquals(-2, (float) $cover->fresh()->official_stock);
-        $this->assertEquals(5, (float) $cover->fresh()->cash_stock);
+        $this->assertEquals(0, (float) $cover->fresh()->cash_stock);
         $this->assertDatabaseHas('inventory_records', [
             'product_id' => $cover->id,
             'channel' => 'official',
@@ -356,6 +357,156 @@ class DualSystemEngineTest extends TestCase
             'quantity_change' => 7,
             'quantity_after' => 8,
         ]);
+    }
+
+    public function test_sale_edit_recalculates_amounts_and_void_restores_stock_batches_and_credit_once(): void
+    {
+        $customer = Customer::create([
+            'name' => 'Accounting Test Customer',
+            'status' => 'ACTIVE',
+        ]);
+        $product = Product::create([
+            'sku' => 'SALE-ACCOUNTING-' . uniqid(),
+            'name' => 'Sale Accounting Product',
+            'official_stock' => 20,
+            'cash_stock' => 0,
+            'is_active' => true,
+        ]);
+        $batch = ProductionBatch::create([
+            'channel' => 'official',
+            'batch_no' => 'SALE-ACCOUNTING-' . uniqid(),
+            'product_id' => $product->id,
+            'quantity_kg' => 8,
+            'cost_per_unit_naira' => 1,
+            'supervisor_name' => 'Test Supervisor',
+            'date' => now()->toDateString(),
+        ]);
+
+        $created = $this->actingAs($this->adminUser)->postJson('/api/cash/transactions', [
+            'customer_id' => $customer->id,
+            'customer_name' => $customer->name,
+            'date' => now()->toDateString(),
+            'subtotal' => 999,
+            'payable_amount' => 999,
+            'amount_paid' => 100,
+            'payment_method' => 'CASH',
+            'items' => [[
+                'product_id' => $product->id,
+                'quantity' => 2,
+                'unit_price' => 100,
+                'discount_percent' => 10,
+            ]],
+        ])->assertCreated();
+
+        $receiptNo = $created->json('transaction.receipt_no');
+        $this->assertSame(200.0, (float) $created->json('transaction.subtotal'));
+        $this->assertSame(180.0, (float) $created->json('transaction.payable_amount'));
+        $this->assertSame(18.0, (float) $product->fresh()->official_stock);
+        $this->assertSame(6.0, (float) $batch->fresh()->quantity_kg);
+
+        $updated = $this->actingAs($this->adminUser)->putJson("/api/cash/transactions/{$receiptNo}", [
+            'customer_id' => $customer->id,
+            'customer_name' => $customer->name,
+            'amount_paid' => 100,
+            'items' => [[
+                'product_id' => $product->id,
+                'quantity' => 3,
+                'unit_price' => 150,
+                'discount_percent' => 10,
+            ]],
+        ])->assertOk();
+
+        $this->assertSame(405.0, (float) $updated->json('transaction.payable_amount'));
+        $this->assertSame(17.0, (float) $product->fresh()->official_stock);
+        $this->assertSame(5.0, (float) $batch->fresh()->quantity_kg);
+        $this->assertSame(305.0, (float) CustomerLedgerEntry::query()
+            ->where('channel', 'cash')
+            ->where('customer_id', $customer->id)
+            ->where('type', 'SALE_CREDIT')
+            ->sum('debit'));
+
+        $this->actingAs($this->adminUser)
+            ->deleteJson("/api/cash/transactions/{$receiptNo}")
+            ->assertOk()
+            ->assertJsonPath('transaction.status', 'CANCELLED');
+
+        $this->assertSame(20.0, (float) $product->fresh()->official_stock);
+        $this->assertSame(8.0, (float) $batch->fresh()->quantity_kg);
+        $ledger = CustomerLedgerEntry::query()
+            ->where('channel', 'cash')
+            ->where('customer_id', $customer->id);
+        $this->assertSame(0.0, (float) $ledger->sum('debit') - (float) $ledger->sum('credit'));
+
+        $this->actingAs($this->adminUser)
+            ->deleteJson("/api/cash/transactions/{$receiptNo}")
+            ->assertStatus(409);
+        $this->assertSame(20.0, (float) $product->fresh()->official_stock);
+        $this->assertSame(8.0, (float) $batch->fresh()->quantity_kg);
+    }
+
+    public function test_sale_totals_and_customer_paid_metrics_exclude_returned_change(): void
+    {
+        $customer = Customer::create([
+            'name' => 'Change Calculation Customer',
+            'status' => 'ACTIVE',
+        ]);
+        $product = Product::create([
+            'sku' => 'CHANGE-CALC-' . uniqid(),
+            'name' => 'Change Calculation Product',
+            'official_stock' => 10,
+            'cash_stock' => 0,
+            'is_active' => true,
+        ]);
+
+        $response = $this->actingAs($this->adminUser)->postJson('/api/official/transactions', [
+            'customer_id' => $customer->id,
+            'customer_name' => $customer->name,
+            'date' => now()->toDateString(),
+            'subtotal' => 1,
+            'payable_amount' => 1,
+            'amount_paid' => 200,
+            'payment_method' => 'BANK',
+            'items' => [[
+                'product_id' => $product->id,
+                'quantity' => 1,
+                'unit_price' => 100,
+            ]],
+        ])->assertCreated();
+
+        $this->assertSame(100.0, (float) $response->json('transaction.subtotal'));
+        $this->assertSame(7.5, (float) $response->json('transaction.vat_amount'));
+        $this->assertSame(107.5, (float) $response->json('transaction.payable_amount'));
+        $this->assertSame(92.5, (float) $response->json('transaction.change_due'));
+
+        $this->actingAs($this->adminUser)
+            ->getJson("/api/official/customers/{$customer->id}")
+            ->assertOk()
+            ->assertJsonPath('official_balance', 0)
+            ->assertJsonPath('official_paid', 107.5);
+
+        $this->actingAs($this->adminUser)
+            ->getJson('/api/official/dashboard/stats')
+            ->assertOk()
+            ->assertJsonPath('total_paid', 107.5);
+    }
+
+    public function test_dashboard_customer_debt_does_not_net_one_customer_advance_against_another_customer_debt(): void
+    {
+        Customer::create([
+            'name' => 'Debt Dashboard Customer',
+            'official_opening_debt' => 100,
+            'status' => 'ACTIVE',
+        ]);
+        Customer::create([
+            'name' => 'Advance Dashboard Customer',
+            'official_opening_debt' => -100,
+            'status' => 'ACTIVE',
+        ]);
+
+        $this->actingAs($this->adminUser)
+            ->getJson('/api/official/dashboard/stats')
+            ->assertOk()
+            ->assertJsonPath('total_customer_debt', 10100);
     }
 
     public function test_bulk_price_updates_are_atomic_and_only_apply_to_priced_products(): void

@@ -4,6 +4,7 @@ import { useERP } from '../../context/ERPContext';
 import { AlterBalanceModal } from './AlterBalanceModal';
 import { Printer, Lock, Key, Check } from 'iconoir-react';
 import { formatCustomerBalance } from '../../utils/customerBalance';
+import { appliedSalePayment } from '../../utils/saleAccounting';
 
 interface CustomerLedgerModalProps {
   customer: Customer | null;
@@ -58,10 +59,14 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ custom
   const cashSales = custSales.filter(s => s.vatMode === 'NON_VAT' || (s.isVat === false && s.vatMode !== 'VAT' && s.paymentChannel !== 'BANK'));
 
   const rawOfficialPurchases = officialSales.reduce((sum, s) => sum + (s.grandTotal || 0), 0);
-  const rawOfficialSpotPaid = officialSales.reduce((sum, s) => sum + (s.amountPaid || 0), 0);
+  const rawOfficialSpotPaid = officialSales.reduce((sum, s) =>
+    sum + appliedSalePayment(s.amountPaid, s.changeDue), 0
+  );
 
   const rawCashPurchases = cashSales.reduce((sum, s) => sum + (s.grandTotal || 0), 0);
-  const rawCashSpotPaid = cashSales.reduce((sum, s) => sum + (s.amountPaid || 0), 0);
+  const rawCashSpotPaid = cashSales.reduce((sum, s) =>
+    sum + appliedSalePayment(s.amountPaid, s.changeDue), 0
+  );
 
   const custPayments = customerPayments.filter(p => isCust(p.customerId, p.customerName));
   const rawOfficialDirectPaid = custPayments

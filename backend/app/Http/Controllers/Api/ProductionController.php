@@ -4,6 +4,7 @@ namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
 use App\Models\ProductionBatch;
+use App\Models\ProductionBatchSaleAllocation;
 use App\Models\Product;
 use App\Models\InventoryRecord;
 use App\Models\AuditLog;
@@ -93,6 +94,21 @@ class ProductionController extends Controller
                 ->findOrFail($batch->product_id)
                 ->canonicalProduct(true);
             $quantity = (float) $batch->quantity_kg;
+
+            if (ProductionBatchSaleAllocation::query()
+                ->where('production_batch_id', $batch->id)
+                ->whereNull('reversed_at')
+                ->exists()) {
+                return response()->json([
+                    'message' => 'This batch has active cash-sale allocations. Void those sales before deleting the batch.',
+                ], 422);
+            }
+
+            if ($quantity > max(0, (float) $product->official_stock)) {
+                return response()->json([
+                    'message' => 'The batch quantity exceeds current shared stock and cannot be safely reversed.',
+                ], 422);
+            }
 
             $product->official_stock = round((float) $product->official_stock - $quantity, 2);
             $product->cash_stock = 0;

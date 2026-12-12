@@ -401,7 +401,7 @@ class CustomerController extends Controller
             ->where('channel', 'official')
             ->where('customer_id', $cust->id)
             ->whereNotIn('status', ['CANCELLED', 'Cancelled', 'VOIDED'])
-            ->sum(DB::raw('payable_amount - amount_paid'));
+            ->sum(DB::raw('CASE WHEN payable_amount > amount_paid - change_due THEN payable_amount - amount_paid + change_due ELSE 0 END'));
         $officialPurchases = (float) DB::table('transactions')
             ->where('channel', 'official')
             ->where('customer_id', $cust->id)
@@ -411,7 +411,7 @@ class CustomerController extends Controller
             ->where('channel', 'official')
             ->where('customer_id', $cust->id)
             ->whereNotIn('status', ['CANCELLED', 'Cancelled', 'VOIDED'])
-            ->sum('amount_paid');
+            ->sum(DB::raw('CASE WHEN amount_paid > change_due THEN amount_paid - change_due ELSE 0 END'));
         $officialPayments = (float) DB::table('customer_payments')
             ->where('channel', 'official')
             ->where('customer_id', $cust->id)
@@ -425,7 +425,7 @@ class CustomerController extends Controller
             ->where('channel', 'cash')
             ->where('customer_id', $cust->id)
             ->whereNotIn('status', ['CANCELLED', 'Cancelled', 'VOIDED'])
-            ->sum(DB::raw('payable_amount - amount_paid'));
+            ->sum(DB::raw('CASE WHEN payable_amount > amount_paid - change_due THEN payable_amount - amount_paid + change_due ELSE 0 END'));
         $cashPurchases = (float) DB::table('transactions')
             ->where('channel', 'cash')
             ->where('customer_id', $cust->id)
@@ -435,7 +435,7 @@ class CustomerController extends Controller
             ->where('channel', 'cash')
             ->where('customer_id', $cust->id)
             ->whereNotIn('status', ['CANCELLED', 'Cancelled', 'VOIDED'])
-            ->sum('amount_paid');
+            ->sum(DB::raw('CASE WHEN amount_paid > change_due THEN amount_paid - change_due ELSE 0 END'));
         $cashPayments = (float) DB::table('customer_payments')
             ->where('channel', 'cash')
             ->where('customer_id', $cust->id)

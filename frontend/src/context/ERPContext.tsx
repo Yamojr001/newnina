@@ -27,6 +27,7 @@ import {
 } from '../types';
 import { apiClient, isRetryableApiFailure } from '../services/apiClient';
 import { detectDeviceInfo, getCachedClientIp, setCachedClientIp } from '../utils/deviceDetector';
+import { appliedSalePayment, calculateSaleTotals, outstandingSaleBalance } from '../utils/saleAccounting';
 
 export const DEFAULT_CASHBACK_TIERS: CashbackTier[] = [
   { id: 'tier-1', name: 'Tier 1 (₦0 - ₦1,000,000)', minAmount: 0, maxAmount: 1000000, ratePercent: 2 },
@@ -205,7 +206,7 @@ interface ERPContextType {
   deleteInventoryRecord: (inventoryId: string) => void;
 
   // Sales & Customers
-  deleteSale: (saleId: string) => void;
+  deleteSale: (saleId: string) => Promise<void>;
   deleteCustomer: (customerId: string) => void;
 
   // Production & Expenses & Reports & Users
@@ -257,7 +258,7 @@ interface ERPContextType {
   // Sales Submission & Admin Edit Authorization
   submitSale: (saleId: string) => void;
   submitAllSales: (saleIds?: string[]) => void;
-  updateSale: (saleId: string, updatedSale: Partial<Transaction>) => void;
+  updateSale: (saleId: string, updatedSale: Partial<Transaction>) => Promise<void>;
   markSalesAsPickedUp: (saleIds: string[], manifestNo?: string) => void;
   unmarkSalesAsPickedUp: (saleIds: string[]) => void;
   adminEditPinSettings: AdminEditPinSettings;
@@ -1518,11 +1519,17 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
             discountTotal: parseFloat(t.discount_amount) || 0,
             grandTotal: parseFloat(t.payable_amount) || 0,
             amountPaid: parseFloat(t.amount_paid) || 0,
-            debtAmount: Math.max(0, (parseFloat(t.payable_amount) || 0) - (parseFloat(t.amount_paid) || 0)),
+            debtAmount: outstandingSaleBalance(
+              parseFloat(t.payable_amount) || 0,
+              parseFloat(t.amount_paid) || 0,
+              parseFloat(t.change_due) || 0
+            ),
             changeDue: parseFloat(t.change_due) || 0,
             paymentMethod: t.payment_method || 'CASH',
             paymentChannel: (t.payment_channel || (t.payment_method === 'BANK' ? 'BANK' : 'CASH')) as 'BANK' | 'CASH',
-            settlementStatus: (t.settlement_status || (t.payment_method === 'CREDIT' || (parseFloat(t.amount_paid) < parseFloat(t.payable_amount)) ? 'DEBT' : 'PAID')) as 'PAID' | 'DEBT',
+            settlementStatus: ['PARTIAL', 'PARTIALLY_PAID', 'UNPAID', 'DEBT'].includes(String(t.settlement_status || '').toUpperCase())
+              ? 'DEBT'
+              : 'PAID',
             isVat: t.is_vat ?? (parseFloat(t.vat_amount) > 0 || t.payment_channel === 'BANK' || t.payment_method === 'BANK'),
             vatMode: t.vat_mode || (t.payment_channel === 'BANK' || t.payment_method === 'BANK' ? 'VAT' : 'NON_VAT'),
             cashierName: t.cashier_name || 'System Admin',
@@ -1541,22 +1548,6 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
           }
         })();
 
-        const deletedSalesMeta = (() => {
-          try {
-            return JSON.parse(localStorage.getItem('nina_deleted_sales_meta') || '{}');
-          } catch {
-            return {};
-          }
-        })();
-
-        const editedSalesMeta = (() => {
-          try {
-            return JSON.parse(localStorage.getItem('nina_edited_sales_meta') || '{}');
-          } catch {
-            return {};
-          }
-        })();
-
         setSales(prev => {
           const prevMap = new Map<string, Transaction>();
           for (const item of prev) {
@@ -1566,22 +1557,18 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
           return mappedSales.map(s => {
             const existing = prevMap.get(String(s.id)) || (s.receiptNo ? prevMap.get(String(s.receiptNo)) : undefined);
             const meta = pickupMeta[String(s.id)] || (s.receiptNo ? pickupMeta[String(s.receiptNo)] : undefined);
-            const delMeta = deletedSalesMeta[String(s.id)] || (s.receiptNo ? deletedSalesMeta[String(s.receiptNo)] : undefined);
-            const edited = editedSalesMeta[String(s.id)] || (s.receiptNo ? editedSalesMeta[String(s.receiptNo)] : undefined);
-
-            const isDeleted = existing?.isDeleted || Boolean(delMeta) || s.status === 'Cancelled' || s.status === 'Voided';
-            const status = isDeleted ? 'Cancelled' : (edited?.status || existing?.status || s.status);
+            const isDeleted = s.status === 'Cancelled' || (s.status as string) === 'CANCELLED' || s.status === 'Voided';
+            const status = isDeleted ? 'Cancelled' : s.status;
             const pickupStatus = existing?.pickupStatus || meta?.pickupStatus || 'PENDING';
             const pickedUpAt = existing?.pickedUpAt || meta?.pickedUpAt;
             const pickupManifestNo = existing?.pickupManifestNo || meta?.pickupManifestNo;
 
             return {
               ...s,
-              ...(edited || {}),
               status,
               isDeleted,
-              deletedAt: existing?.deletedAt || delMeta?.deletedAt,
-              deletedBy: existing?.deletedBy || delMeta?.deletedBy,
+              deletedAt: existing?.deletedAt,
+              deletedBy: existing?.deletedBy,
               submissionStatus: existing?.submissionStatus || 'UNSUBMITTED',
               submittedAt: existing?.submittedAt,
               submittedBy: existing?.submittedBy,
@@ -2257,9 +2244,9 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       });
     }
 
-    const posInvoicedTotal = custSales.reduce((sum, s) => sum + (s.grandTotal || 0), 0);
-    const posAmountPaidTotal = custSales.reduce((sum, s) => sum + (s.amountPaid || 0), 0);
-    const posUnpaidDebt = posInvoicedTotal - posAmountPaidTotal;
+    const posUnpaidDebt = custSales.reduce((sum, sale) => {
+      return sum + outstandingSaleBalance(sale.grandTotal, sale.amountPaid, sale.changeDue);
+    }, 0);
 
     // Debt Recovery Receipts strictly filtered by channel scope
     let custPayments = customerPayments.filter(p => isCust(p.customerId, p.customerName));
@@ -2393,8 +2380,8 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     for (const s of custSales) {
       const ref = s.receiptNo || s.id;
       if (!recordedRefs.has(ref) && !recordedRefs.has(s.id) && !recordedRefs.has(s.receiptNo)) {
-        const spotPaid = s.amountPaid || 0;
-        const debtPart = Math.max(0, s.grandTotal - spotPaid);
+        const spotPaid = appliedSalePayment(s.amountPaid, s.changeDue);
+        const debtPart = outstandingSaleBalance(s.grandTotal, s.amountPaid, s.changeDue);
         const desc = spotPaid >= s.grandTotal 
           ? `Sales Checkout #${ref} (${s.items?.length || 0} items) - Paid in Full`
           : (spotPaid > 0
@@ -2881,19 +2868,25 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     const activeSettlement: 'PAID' | 'DEBT' = settlementStatus;
     const isVatActive = activeChannel === 'BANK';
 
-    const subtotal = cartItems.reduce((acc, item) => acc + item.total, 0);
-    const discountTotal = cartItems.reduce((acc, item) => acc + (item.total * (item.discountPercent / 100)), 0);
-    const taxableSubtotal = subtotal - discountTotal;
-
-    const vatTotal = isVatActive ? taxableSubtotal * 0.075 : 0;
-    const grandTotal = taxableSubtotal + vatTotal;
+    const calculation = calculateSaleTotals(cartItems.map(item => ({
+      quantity: item.qty,
+      unitPrice: item.unitPrice,
+      discountPercent: item.discountPercent,
+      vatRate: isVatActive ? 0.075 : 0,
+    })));
+    const subtotal = calculation.subtotal;
+    const discountTotal = calculation.discountAmount;
+    const vatTotal = calculation.vatAmount;
+    const grandTotal = calculation.payableAmount;
 
     const now = new Date();
     const invNumber = `PENDING-${Date.now()}`;
 
     const isCredit = activeSettlement === 'DEBT' || paymentMethod === 'CREDIT';
     const effectiveAmountPaid = isCredit ? (amountPaid !== undefined ? amountPaid : 0) : grandTotal;
-    const debtAmount = Math.max(0, grandTotal - effectiveAmountPaid);
+    const changeDue = Math.max(0, effectiveAmountPaid - grandTotal);
+    const appliedPaid = Math.max(0, effectiveAmountPaid - changeDue);
+    const debtAmount = Math.max(0, grandTotal - appliedPaid);
 
     let status: 'Completed' | 'Unpaid' | 'Partially Paid' = 'Completed';
     if (isCredit) {
@@ -2919,11 +2912,13 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       vatMode: isVatActive ? 'VAT' : 'NON_VAT',
       amountPaid: effectiveAmountPaid,
       debtAmount,
+      changeDue,
       cashierName: currentUser.name,
-      items: cartItems.map(item => ({
+      items: cartItems.map((item, index) => ({
         ...item,
         vatRate: isVatActive ? 0.075 : 0,
-        payable: (item.total * (1 - (item.discountPercent || 0) / 100)) * (1 + (isVatActive ? 0.075 : 0))
+        total: calculation.lines[index].subtotal,
+        payable: calculation.lines[index].payableAmount,
       })),
       subtotal,
       vatTotal,
@@ -3268,49 +3263,30 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     });
   };
 
-  const updateSale = (saleId: string, updatedSale: Partial<Transaction>) => {
-    // 1. Update in-memory sales state
-    setSales(prev => prev.map(s => {
-      if (s.id === saleId || s.receiptNo === saleId) {
-        return {
-          ...s,
-          ...updatedSale
-        };
-      }
-      return s;
-    }));
-
-    // 2. Persist to local storage to prevent poll overwrites & survive reloads
-    try {
-      const stored = JSON.parse(localStorage.getItem('nina_edited_sales_meta') || '{}');
-      stored[String(saleId)] = updatedSale;
-      localStorage.setItem('nina_edited_sales_meta', JSON.stringify(stored));
-    } catch (e) {
-      console.warn('[ERPContext] Error saving nina_edited_sales_meta:', e);
-    }
-
-    // 3. Persist to Laravel database API
-    apiClient.updateTransaction(saleId, {
+  const updateSale = async (saleId: string, updatedSale: Partial<Transaction>): Promise<void> => {
+    const result = await apiClient.updateTransaction(saleId, {
       customer_name: updatedSale.customerName,
-      customer_id: updatedSale.customerId,
-      settlement_status: updatedSale.settlementStatus,
+      customer_id: updatedSale.customerId ?? null,
       amount_paid: updatedSale.amountPaid,
-      items: updatedSale.items?.map(it => ({
-        product_id: it.productId,
-        sku: it.sku,
-        name: it.name,
-        unit_price: it.unitPrice,
-        qty: it.qty,
-        discount_percent: it.discountPercent || 0,
+      items: updatedSale.items?.map(item => ({
+        product_id: item.productId,
+        unit_price: item.unitPrice,
+        quantity: item.qty,
+        discount_percent: item.discountPercent || 0,
       })),
-      subtotal: updatedSale.subtotal,
-      discount_total: updatedSale.discountTotal,
-      vat_total: updatedSale.vatTotal,
-      grand_total: updatedSale.grandTotal,
-    }).catch(err => {
-      console.warn('[ERPContext] Failed to sync sale edit to server:', err);
     });
 
+    try {
+      const stored = JSON.parse(localStorage.getItem('nina_edited_sales_meta') || '{}');
+      delete stored[String(saleId)];
+      const receiptNo = result?.transaction?.receipt_no;
+      if (receiptNo) delete stored[String(receiptNo)];
+      localStorage.setItem('nina_edited_sales_meta', JSON.stringify(stored));
+    } catch (error) {
+      console.warn('[ERPContext] Could not clear stale sale edit metadata:', error);
+    }
+
+    await syncBackendData();
     logAuditEvent({
       action: 'UPDATE_SALE',
       category: 'SALES',
@@ -3734,6 +3710,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     };
     setProducts(prev => prev.map(p => p.id === updatedP.id ? synchronizedProduct : p));
     const payload = {
+      sku: synchronizedProduct.sku,
       name: synchronizedProduct.name,
       category: synchronizedProduct.category,
       unit: synchronizedProduct.unit,
@@ -3936,153 +3913,25 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     setInventory(prev => prev.map(inv => inv.id === inventoryId ? { ...inv, status: 'CANCELLED' as any } : inv));
   };
 
-  const deleteSale = (saleId: string) => {
-    const saleIdStr = String(saleId);
-    const targetSale = sales.find(s => String(s.id) === saleIdStr || (s.receiptNo && String(s.receiptNo) === saleIdStr));
-    
+  const deleteSale = async (saleId: string): Promise<void> => {
+    const targetSale = sales.find(s => String(s.id) === String(saleId) || String(s.receiptNo) === String(saleId));
     if (!targetSale) {
-      console.warn(`[ERPContext] deleteSale: Sale #${saleId} not found.`);
-      return;
+      throw new Error(`Sale #${saleId} was not found.`);
     }
 
-    const now = new Date();
-    const nowIso = now.toISOString();
-    const dateStr = nowIso.split('T')[0];
-    const timeStr = now.toTimeString().split(' ')[0].substring(0, 5);
-
-    // 1. Restock Sold Items to Warehouse Inventory
-    if (Array.isArray(targetSale.items) && targetSale.items.length > 0) {
-      setProducts(prevProducts => {
-        return prevProducts.map(p => {
-          const matchingItems = targetSale.items.filter(item => 
-            (item.productId && String(p.id) === String(item.productId)) ||
-            (item.sku && p.sku && p.sku.trim().toUpperCase() === item.sku.trim().toUpperCase()) ||
-            (item.name && p.name && p.name.trim().toLowerCase() === item.name.trim().toLowerCase())
-          );
-          if (matchingItems.length > 0) {
-            const qtyToAdd = matchingItems.reduce((acc, i) => acc + (Number(i.qty) || 0), 0);
-            return {
-              ...p,
-              stockQuantity: (Number(p.stockQuantity) || 0) + qtyToAdd
-            };
-          }
-          return p;
-        });
-      });
-
-      // Record inventory restock movements
-      const newMovements: InventoryRecord[] = targetSale.items.map(item => ({
-        id: `inv-restock-${Date.now()}-${item.sku || 'item'}-${Math.floor(Math.random() * 1000)}`,
-        sku: item.sku || 'N/A',
-        productName: item.name,
-        category: 'General',
-        location: 'Factory Store Bay A',
-        openingStock: 0,
-        produced: 0,
-        sold: 0,
-        available: 0,
-        reserved: 0,
-        minStock: 100,
-        status: 'NORMAL',
-        type: 'STOCK_IN',
-        quantity: Number(item.qty) || 0,
-        reason: `Restock / Voided Invoice #${targetSale.receiptNo || targetSale.id}`,
-        costPerUnit: item.unitPrice,
-        loggedBy: currentUser.name || 'System Admin',
-        date: dateStr,
-        productId: item.productId
-      }));
-      setInventory(prev => [...newMovements, ...prev]);
-    }
-
-    // 2. Remove money from customer card & ledger
-    setLedgerEntries(prev => prev.map(entry => {
-      const isLinked = entry.referenceNo === targetSale.id ||
-                       entry.referenceNo === targetSale.receiptNo ||
-                       (entry.receiptNo && (entry.receiptNo === targetSale.receiptNo || entry.receiptNo === targetSale.id)) ||
-                       (entry.description && (entry.description.includes(targetSale.id) || (targetSale.receiptNo && entry.description.includes(targetSale.receiptNo))));
-      if (isLinked) {
-        return {
-          ...entry,
-          isDeleted: true,
-          status: 'CANCELLED',
-          notes: `Voided along with invoice #${targetSale.receiptNo || targetSale.id}`
-        };
-      }
-      return entry;
-    }));
-
-    if (targetSale.customerId || targetSale.customerName) {
-      const custObj = customers.find(c => 
-        (targetSale.customerId && c.id === targetSale.customerId) || 
-        (targetSale.customerName && c.name.toLowerCase() === targetSale.customerName.toLowerCase())
-      );
-      if (custObj) {
-        const debtToReverse = Number(targetSale.debtAmount) || 0;
-        if (debtToReverse > 0) {
-          const reversalLedgerEntry: CustomerLedgerEntry = {
-            id: `ledg-rev-${Date.now()}`,
-            customerId: custObj.id,
-            customerName: custObj.name,
-            date: dateStr,
-            time: timeStr,
-            type: 'ADJUSTMENT',
-            referenceNo: `REV-${targetSale.receiptNo || targetSale.id}`,
-            receiptNo: targetSale.receiptNo,
-            description: `Reversal of voided credit sale invoice #${targetSale.receiptNo || targetSale.id}`,
-            debit: 0,
-            credit: debtToReverse,
-            runningBalance: 0,
-            recordedBy: currentUser.name || 'System Admin',
-            notes: 'Restocked items and removed debt from customer card',
-            status: 'ACTIVE'
-          };
-          setLedgerEntries(prev => [reversalLedgerEntry, ...prev]);
-        }
-      }
-    }
-
-    // 3. Mark the sale as Deleted in state and local storage
-    const updatedSale: Transaction = {
-      ...targetSale,
-      status: 'Cancelled',
-      isDeleted: true,
-      deletedAt: nowIso,
-      deletedBy: currentUser.name || 'System Admin',
-      voidReason: 'Voided by authorized Admin PIN'
-    };
-
-    setSales(prev => prev.map(s => {
-      if (String(s.id) === saleIdStr || (s.receiptNo && String(s.receiptNo) === saleIdStr)) {
-        return updatedSale;
-      }
-      return s;
-    }));
-
-    try {
-      const deletedSalesMeta = JSON.parse(localStorage.getItem('nina_deleted_sales_meta') || '{}');
-      deletedSalesMeta[String(targetSale.id)] = {
-        isDeleted: true,
-        status: 'Cancelled',
-        deletedAt: nowIso,
-        deletedBy: currentUser.name
-      };
-      if (targetSale.receiptNo) {
-        deletedSalesMeta[String(targetSale.receiptNo)] = deletedSalesMeta[String(targetSale.id)];
-      }
-      localStorage.setItem('nina_deleted_sales_meta', JSON.stringify(deletedSalesMeta));
-    } catch (e) {
-      console.warn('[ERPContext] Error saving nina_deleted_sales_meta:', e);
-    }
-
-    // Send delete to backend API
-    apiClient.deleteSale(saleId).catch(err => console.warn('[ApiClient] Delete sale failed:', err));
+    await apiClient.deleteSale(saleId);
+    setSales(prev => prev.map(s =>
+      s.id === targetSale.id || s.receiptNo === targetSale.receiptNo
+        ? { ...s, status: 'Cancelled', isDeleted: true, deletedAt: new Date().toISOString() }
+        : s
+    ));
+    await syncBackendData();
 
     logAuditEvent({
-      action: 'DELETE_SALE',
+      action: 'VOID_SALE',
       category: 'SALES',
       priority: 'CRITICAL',
-      details: `Voided & deleted invoice #${targetSale.receiptNo || targetSale.id}. Restocked ${targetSale.items?.length || 0} product lines to inventory and removed financial liabilities from customer card "${targetSale.customerName}".`
+      details: `Voided invoice #${targetSale.receiptNo || targetSale.id}; server reversed its stock allocations and customer debt.`
     });
   };
 
@@ -4517,10 +4366,13 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     const monthStart = `${month}-01`;
 
     // 1. PRIOR ACTIVITY (prior months before monthStart)
-    const priorSales = sales.filter(s => isCust(s.customerId, s.customerName) && s.date && s.date < monthStart && isChannelMatch(s));
-    const priorSalesInvoiced = priorSales.reduce((sum, s) => sum + (s.grandTotal || 0), 0);
-    const priorSalesSpotPaid = priorSales.reduce((sum, s) => sum + (s.amountPaid || 0), 0);
-    const priorSalesUnpaidDebt = Math.max(0, priorSalesInvoiced - priorSalesSpotPaid);
+    const priorSales = sales.filter(s =>
+      s.status !== 'Cancelled' && (s.status as string) !== 'CANCELLED' &&
+      isCust(s.customerId, s.customerName) && s.date && s.date < monthStart && isChannelMatch(s)
+    );
+    const priorSalesUnpaidDebt = priorSales.reduce((sum, sale) => {
+      return sum + outstandingSaleBalance(sale.grandTotal, sale.amountPaid, sale.changeDue);
+    }, 0);
 
     const priorPayments = customerPayments.filter(p => isCust(p.customerId, p.customerName) && p.date && p.date < monthStart && isChannelMatch(p));
     const priorPaymentsTotal = priorPayments.reduce((sum, p) => sum + (p.amount || 0), 0);
@@ -4552,9 +4404,14 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     const previousUnsettledAmount = (openingDebt + priorSalesUnpaidDebt + priorManualDebits) - (priorPaymentsTotal + priorManualCredits);
 
     // 2. THIS MONTH ACTIVITY (startsWith month)
-    const monthSales = sales.filter(s => isCust(s.customerId, s.customerName) && s.date && s.date.startsWith(month) && isChannelMatch(s));
+    const monthSales = sales.filter(s =>
+      s.status !== 'Cancelled' && (s.status as string) !== 'CANCELLED' &&
+      isCust(s.customerId, s.customerName) && s.date && s.date.startsWith(month) && isChannelMatch(s)
+    );
     const totalOrderThisMonth = monthSales.reduce((sum, s) => sum + (s.grandTotal || 0), 0);
-    const spotPaidInMonth = monthSales.reduce((sum, s) => sum + (s.amountPaid || 0), 0);
+    const spotPaidInMonth = monthSales.reduce((sum, s) =>
+      sum + appliedSalePayment(s.amountPaid, s.changeDue), 0
+    );
 
     const monthPayments = customerPayments.filter(p => isCust(p.customerId, p.customerName) && p.date && p.date.startsWith(month) && isChannelMatch(p));
     const debtPaymentsInMonth = monthPayments.reduce((sum, p) => sum + (p.amount || 0), 0);

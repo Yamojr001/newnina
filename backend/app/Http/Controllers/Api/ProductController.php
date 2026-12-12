@@ -115,6 +115,7 @@ class ProductController extends Controller
         $channel = $request->attributes->get('channel', 'official');
 
         $validated = $request->validate([
+            'sku' => ['sometimes', 'required', 'string', Rule::unique('products', 'sku')->ignore($product->id)],
             'name' => 'required|string|max:255',
             'category' => 'nullable|string|max:100',
             'unit' => 'nullable|string|max:50',

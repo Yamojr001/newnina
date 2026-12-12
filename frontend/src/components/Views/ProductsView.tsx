@@ -20,8 +20,9 @@ import {
 import { PrintPriceListModal } from '../Products/PrintPriceListModal';
 
 export const ProductsView: React.FC = () => {
-  const { products, addProduct, updateProduct, renameProduct, updateProductCover, mergeProducts, deleteProduct, setProductPrice, hasPermission, requestAdminAuth, systemScope, currentUser } = useERP();
+  const { products, addProduct, updateProduct, mergeProducts, deleteProduct, hasPermission, requestAdminAuth, systemScope, currentUser } = useERP();
   const isAdmin = currentUser.role === 'admin';
+  const canManageProducts = hasPermission('manage_products');
   
   const isOfficial = systemScope === 'official';
   const isCash = systemScope === 'cash';
@@ -57,12 +58,9 @@ export const ProductsView: React.FC = () => {
   const [showAddModal, setShowAddModal] = useState<boolean>(false);
   const [showPrintModal, setShowPrintModal] = useState<boolean>(false);
   const [editingProduct, setEditingProduct] = useState<(Omit<Product, 'costPerUnit' | 'unitPrice'> & { costPerUnit?: number | string; unitPrice?: number | string }) | null>(null);
-  const [coverEditingProduct, setCoverEditingProduct] = useState<Product | null>(null);
-  const [coverEnabled, setCoverEnabled] = useState(false);
-  const [coverParentId, setCoverParentId] = useState('');
-  const [coverParentSearch, setCoverParentSearch] = useState('');
-  const [coverError, setCoverError] = useState('');
-  const [isSavingCover, setIsSavingCover] = useState(false);
+  const [editParentSearch, setEditParentSearch] = useState('');
+  const [editError, setEditError] = useState('');
+  const [isSavingEdit, setIsSavingEdit] = useState(false);
   const [mergeGroup, setMergeGroup] = useState<Product[] | null>(null);
   const [mergeTargetId, setMergeTargetId] = useState('');
   const [mergeDuplicateId, setMergeDuplicateId] = useState('');
@@ -94,27 +92,17 @@ export const ProductsView: React.FC = () => {
     )
   ), [products, editingProduct?.id]);
 
-  const availableCoverSettingsParents = useMemo(() => products.filter(parent =>
-    !parent.is_cover &&
-    String(parent.id) !== String(coverEditingProduct?.id) &&
-    !products.some(cover =>
-      cover.is_cover &&
-      String(cover.parent_product_id) === String(parent.id) &&
-      String(cover.id) !== String(coverEditingProduct?.id)
-    )
-  ), [products, coverEditingProduct?.id]);
-
-  const matchingCoverSettingsParents = useMemo(() => {
-    const query = coverParentSearch.trim().toLocaleLowerCase();
-    return availableCoverSettingsParents.filter(parent =>
+  const matchingEditParents = useMemo(() => {
+    const query = editParentSearch.trim().toLocaleLowerCase();
+    return availableCoverParents.filter(parent =>
       !query ||
       parent.name.toLocaleLowerCase().includes(query) ||
       parent.sku.toLocaleLowerCase().includes(query)
     );
-  }, [availableCoverSettingsParents, coverParentSearch]);
+  }, [availableCoverParents, editParentSearch]);
 
-  const selectedCoverParent = availableCoverSettingsParents.find(parent =>
-    String(parent.id) === coverParentId
+  const selectedEditParent = availableCoverParents.find(parent =>
+    String(parent.id) === String(editingProduct?.parent_product_id ?? '')
   );
 
   // Unique Categories from products list
@@ -204,30 +192,6 @@ export const ProductsView: React.FC = () => {
     }
   };
 
-  const handleSaveCoverSettings = async (event: React.FormEvent) => {
-    event.preventDefault();
-    if (!coverEditingProduct) return;
-    if (coverEnabled && !coverParentId) {
-      setCoverError('Select the parent product for this cover.');
-      return;
-    }
-
-    setIsSavingCover(true);
-    setCoverError('');
-    try {
-      await updateProductCover(
-        String(coverEditingProduct.id),
-        coverEnabled,
-        coverEnabled ? coverParentId : null
-      );
-      setCoverEditingProduct(null);
-    } catch (error) {
-      setCoverError(error instanceof Error ? error.message : 'Unable to update cover settings.');
-    } finally {
-      setIsSavingCover(false);
-    }
-  };
-
   // Open Create Modal
   const handleOpenAddModal = () => {
     setNewSku(`NP-SKU-${Math.floor(1000 + Math.random() * 9000)}`);
@@ -285,7 +249,14 @@ export const ProductsView: React.FC = () => {
   // Submit Edit Product
   const handleSaveEdit = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (editingProduct) {
+    if (editingProduct && !isSavingEdit) {
+      if (editingProduct.is_cover && !editingProduct.parent_product_id) {
+        setEditError('Select the parent product for this cover.');
+        return;
+      }
+
+      setIsSavingEdit(true);
+      setEditError('');
       let sanitized: Product = {
         ...editingProduct,
         unitPrice: Number(editingProduct.unitPrice) || 0,
@@ -298,11 +269,14 @@ export const ProductsView: React.FC = () => {
       try {
         const result = await updateProduct(sanitized);
         setEditingProduct(null);
+        setEditParentSearch('');
         alert(result === 'queued'
           ? `Product "${sanitized.name}" was updated locally and queued for backend sync.`
           : `Product "${sanitized.name}" details updated successfully!`);
       } catch (error) {
-        alert(error instanceof Error ? `Unable to update product: ${error.message}` : 'Unable to update product.');
+        setEditError(error instanceof Error ? error.message : 'Unable to update product.');
+      } finally {
+        setIsSavingEdit(false);
       }
     }
   };
@@ -635,87 +609,41 @@ export const ProductsView: React.FC = () => {
                       <td className="p-3 text-center">
                         <button
                           type="button"
-                          onClick={async () => {
-                            const value = window.prompt(`Edit product name for ${p.sku}:`, p.name);
-                            if (value === null || !value.trim() || value.trim() === p.name) return;
-                            try {
-                              const result = await renameProduct(p.id, value);
-                              alert(result === 'queued' ? 'Product name was updated locally and queued for backend sync.' : 'Product name updated successfully.');
-                            } catch (error) {
-                              alert(`Could not update product name: ${error instanceof Error ? error.message : error}`);
-                            }
-                          }}
-                          className="mb-1 rounded border border-sky-300 bg-sky-50 px-2 py-1 text-[10px] font-bold text-sky-900 hover:bg-sky-100"
-                          title="Edit product name"
-                        >
-                          Edit Name
-                        </button>
-                        <button
-                          type="button"
                           onClick={() => {
-                            setCoverEditingProduct(p);
-                            setCoverEnabled(Boolean(p.is_cover));
-                            setCoverParentId(String(p.parent_product_id ?? ''));
-                            setCoverParentSearch('');
-                            setCoverError('');
+                            setEditingProduct({
+                              ...p,
+                              costPerUnit: p.costPerUnit ?? 0,
+                              unitPrice: getProductPrice(p) ?? 0,
+                              stockQuantity: getProductStock(p),
+                              official_stock: getProductStock(p),
+                              cash_stock: 0,
+                            });
+                            setEditParentSearch('');
+                            setEditError('');
                           }}
-                          className="mb-1 ml-1 rounded border border-violet-300 bg-violet-50 px-2 py-1 text-[10px] font-bold text-violet-900 hover:bg-violet-100"
-                          title="Mark this product as a cover or change its parent"
+                          className="rounded bg-[#091426] px-2 py-1 text-[10px] font-bold text-white hover:opacity-90"
+                          title="Edit product details, unit, price, stock, and cover relationship"
                         >
-                          {p.is_cover ? 'Edit Cover' : 'Mark as Cover'}
+                          <span className="inline-flex items-center gap-1">
+                            <EditPencil className="h-3 w-3 text-sky-400" />
+                            Edit Product
+                          </span>
                         </button>
-                        {hasPermission('manage_products') ? (
-                          <div className="flex items-center justify-center gap-1.5">
-                            <button
-                              onClick={() => setEditingProduct({
-                                ...p,
-                                costPerUnit: (p.costPerUnit && p.costPerUnit !== 0) ? p.costPerUnit : '',
-                                unitPrice: (p.unitPrice && p.unitPrice !== 0) ? p.unitPrice : '',
-                                official_stock: p.official_stock ?? p.stockQuantity,
-                                cash_stock: 0,
-                              })}
-                              className="px-2 py-1 bg-[#091426] text-white rounded text-[11px] font-bold flex items-center gap-1 hover:opacity-90 transition-opacity"
-                              title="Edit product details, including cover-parent settings"
-                            >
-                              <EditPencil className="w-3 h-3 text-sky-400" />
-                              Edit / Cover
-                            </button>
-                            <button
-                              onClick={() => {
-                                requestAdminAuth({
-                                  title: 'Delete Product Catalog Entry',
-                                  description: `Product "${p.name}" (${p.sku})`,
-                                  warning: 'This product will be archived and hidden from sales checkouts.',
-                                  onConfirm: () => deleteProduct(p.id)
-                                });
-                              }}
-                              className="p-1 text-rose-500 hover:text-rose-700 hover:bg-rose-50 rounded transition-colors cursor-pointer"
-                              title="Delete Product (Admin PIN Required)"
-                            >
-                              <Trash className="w-3.5 h-3.5" />
-                            </button>
-                          </div>
-                        ) : (
+                        {canManageProducts && (
                           <button
+                            type="button"
                             onClick={() => {
-                              const val = window.prompt(
-                                `Set shared Official and Cash catalog price for "${p.name}":`,
-                                String(getProductPrice(p) ?? '')
-                              );
-                              if (val === null || val.trim() === '') return;
-                              const num = Number(val);
-                              if (Number.isFinite(num) && num >= 0) {
-                                setProductPrice(p.id, num).catch(error => {
-                                  alert(`Could not update product price: ${error instanceof Error ? error.message : error}`);
-                                });
-                              } else {
-                                alert('Please enter a valid price of zero or greater.');
-                              }
+                              requestAdminAuth({
+                                title: 'Delete Product Catalog Entry',
+                                description: `Product "${p.name}" (${p.sku})`,
+                                warning: 'This product will be archived and hidden from sales checkouts.',
+                                onConfirm: () => deleteProduct(p.id)
+                              });
                             }}
-                            className="px-2 py-1 bg-emerald-700 hover:bg-emerald-800 text-white rounded text-[10px] font-bold shadow-2xs"
-                            title="Edit the shared Official and Cash catalog price"
+                            className="ml-1 rounded p-1 text-rose-500 hover:bg-rose-50 hover:text-rose-700"
+                            title="Delete Product (Admin PIN Required)"
                           >
-                            {getProductPrice(p) === null || getProductPrice(p) === undefined || getProductPrice(p) === 0 ? 'Set Price' : 'Edit Price'}
+                            <Trash className="h-3.5 w-3.5" />
                           </button>
                         )}
                       </td>
@@ -943,7 +871,7 @@ export const ProductsView: React.FC = () => {
             <div className="flex justify-between items-center pb-2.5 border-b border-slate-200 flex-shrink-0">
               <h3 className="font-bold text-sm text-[#091426] flex items-center gap-2">
                 <EditPencil className="w-4 h-4 text-sky-600" />
-                Edit Product Details & Cover Link: {editingProduct.name}
+                Edit Product: {editingProduct.name}
               </h3>
               <button onClick={() => setEditingProduct(null)} className="text-slate-400 hover:text-slate-600 font-bold">
                 ✕
@@ -964,34 +892,35 @@ export const ProductsView: React.FC = () => {
                 />
               </div>
 
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
-                    SKU Code *
-                  </label>
-                  <input
-                    type="text"
-                    required
-                    value={editingProduct.sku}
-                    onChange={(e) => setEditingProduct({ ...editingProduct, sku: e.target.value })}
-                    className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data uppercase rounded bg-white text-[#091426] focus:outline-none focus:border-[#091426]"
-                  />
+              {canManageProducts && (
+                <div className="grid grid-cols-2 gap-3">
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-[#45474c]">
+                      SKU Code *
+                    </label>
+                    <input
+                      type="text"
+                      required
+                      value={editingProduct.sku}
+                      onChange={(e) => setEditingProduct({ ...editingProduct, sku: e.target.value })}
+                      className="w-full rounded border border-[#c5c6cd] bg-white p-2 font-mono-data text-xs uppercase text-[#091426] focus:border-[#091426] focus:outline-none"
+                    />
+                  </div>
+                  <div>
+                    <label className="mb-1 block text-[11px] font-bold uppercase tracking-wider text-[#45474c]">
+                      Category
+                    </label>
+                    <input
+                      type="text"
+                      value={editingProduct.category ?? ''}
+                      onChange={(e) => setEditingProduct({ ...editingProduct, category: e.target.value })}
+                      className="w-full rounded border border-[#c5c6cd] bg-white p-2 text-xs text-[#091426] focus:border-[#091426] focus:outline-none"
+                    />
+                  </div>
                 </div>
+              )}
 
-                <div>
-                  <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
-                    Category
-                  </label>
-                  <input
-                    type="text"
-                    value={editingProduct.category ?? ''}
-                    onChange={(e) => setEditingProduct({ ...editingProduct, category: e.target.value })}
-                    className="w-full border border-[#c5c6cd] p-2 text-xs rounded bg-white text-[#091426] focus:outline-none focus:border-[#091426]"
-                  />
-                </div>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
+              <div>
                 <div>
                   <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
                     Selling Price (₦) *
@@ -999,27 +928,12 @@ export const ProductsView: React.FC = () => {
                   <input
                     type="number"
                     min="0"
-                    step="any"
+                    step="0.01"
                     required
                     placeholder="0.00"
                     value={editingProduct.unitPrice === 0 ? '' : (editingProduct.unitPrice ?? '')}
                     onChange={(e) => setEditingProduct({ ...editingProduct, unitPrice: e.target.value })}
                     className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data font-bold rounded bg-white text-[#091426] focus:outline-none focus:border-[#091426]"
-                  />
-                </div>
-
-                <div>
-                  <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
-                    Cost Price (₦)
-                  </label>
-                  <input
-                    type="number"
-                    min="0"
-                    step="any"
-                    placeholder="0.00"
-                    value={editingProduct.costPerUnit === 0 ? '' : (editingProduct.costPerUnit ?? '')}
-                    onChange={(e) => setEditingProduct({ ...editingProduct, costPerUnit: e.target.value })}
-                    className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-white text-[#091426] focus:outline-none focus:border-[#091426]"
                   />
                 </div>
               </div>
@@ -1038,25 +952,49 @@ export const ProductsView: React.FC = () => {
                   This product is a cover for another item
                 </label>
                 {editingProduct.is_cover && (
-                  <div>
-                    <label className="mb-1 block font-bold text-slate-700">Parent product *</label>
-                    <select
-                      required
-                      value={String(editingProduct.parent_product_id ?? '')}
-                      onChange={event => setEditingProduct({ ...editingProduct, parent_product_id: event.target.value })}
+                  <div className="space-y-2">
+                    <label htmlFor="edit-cover-parent-search" className="mb-1 block font-bold text-slate-700">
+                      Search parent product by name or SKU *
+                    </label>
+                    <input
+                      id="edit-cover-parent-search"
+                      type="search"
+                      value={editParentSearch}
+                      onChange={event => setEditParentSearch(event.target.value)}
+                      placeholder="Search parent by name or SKU"
                       className="w-full rounded border border-slate-300 bg-white p-2 text-xs text-slate-900"
-                    >
-                      <option value="">Select parent product</option>
-                      {availableCoverParents.map(parent => (
-                        <option key={parent.id} value={parent.id}>{parent.sku} — {parent.name}</option>
-                      ))}
-                    </select>
-                    <p className="mt-1 text-[10px] text-slate-600">Selling one parent item consumes one cover from this product’s independent stock.</p>
+                    />
+                    {selectedEditParent && (
+                      <p className="text-xs font-semibold text-violet-800">
+                        Selected parent: {selectedEditParent.sku} — {selectedEditParent.name}
+                      </p>
+                    )}
+                    <div className="max-h-40 overflow-y-auto rounded border border-slate-200 bg-white" aria-label="Matching parent products">
+                      {matchingEditParents.length ? matchingEditParents.map(parent => {
+                        const selected = String(parent.id) === String(editingProduct.parent_product_id ?? '');
+                        return (
+                          <button
+                            key={parent.id}
+                            type="button"
+                            aria-pressed={selected}
+                            onClick={() => setEditingProduct({ ...editingProduct, parent_product_id: parent.id })}
+                            className={`block w-full border-b border-slate-100 px-3 py-2 text-left text-xs last:border-b-0 ${
+                              selected ? 'bg-violet-100 font-bold text-violet-900' : 'text-slate-800 hover:bg-slate-50'
+                            }`}
+                          >
+                            <span className="font-mono font-bold">{parent.sku}</span> — {parent.name}
+                          </button>
+                        );
+                      }) : (
+                        <p className="p-3 text-xs text-slate-500">No parent products match this search.</p>
+                      )}
+                    </div>
+                    <p className="text-[10px] text-slate-600">Selling one parent item consumes one cover from this product’s independent stock.</p>
                   </div>
                 )}
               </div>
 
-              <div className="grid grid-cols-3 gap-3">
+              <div className={`grid ${canManageProducts ? 'grid-cols-3' : 'grid-cols-1'} gap-3`}>
                 <div>
                   <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
                     Selling Unit
@@ -1075,155 +1013,69 @@ export const ProductsView: React.FC = () => {
                   </select>
                 </div>
 
-                <div>
-                  <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
-                    Official Stock
-                  </label>
-                  <input
-                    type="number"
-                    step="any"
-                    value={editingProduct.stockQuantity ?? 0}
-                    onChange={event => {
-                      const stockQuantity = Number(event.target.value) || 0;
-                      setEditingProduct({
-                        ...editingProduct,
-                        stockQuantity,
-                        official_stock: stockQuantity,
-                        cash_stock: 0,
-                      });
-                    }}
-                    className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-white text-[#091426]"
-                  />
-                  <p className="mt-1 text-[10px] text-slate-500">Updates shared Official stock and records an adjustment.</p>
-                </div>
+                {canManageProducts && (
+                  <>
+                    <div>
+                      <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
+                        Official Stock
+                      </label>
+                      <input
+                        type="number"
+                        step="0.01"
+                        value={editingProduct.stockQuantity ?? 0}
+                        onChange={event => {
+                          const stockQuantity = Number(event.target.value) || 0;
+                          setEditingProduct({
+                            ...editingProduct,
+                            stockQuantity,
+                            official_stock: stockQuantity,
+                            cash_stock: 0,
+                          });
+                        }}
+                        className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-white text-[#091426]"
+                      />
+                      <p className="mt-1 text-[10px] text-slate-500">Updates shared stock and records an adjustment.</p>
+                    </div>
 
-                <div>
-                  <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
-                    Reorder Threshold
-                  </label>
-                  <input
-                    type="number"
-                    value={editingProduct.reorderPoint ?? 10}
-                    onChange={(e) => setEditingProduct({ ...editingProduct, reorderPoint: parseFloat(e.target.value) || 0 })}
-                    className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-white text-[#091426]"
-                  />
-                </div>
+                    <div>
+                      <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
+                        Reorder Threshold
+                      </label>
+                      <input
+                        type="number"
+                        min="0"
+                        step="0.01"
+                        value={editingProduct.reorderPoint ?? 10}
+                        onChange={(e) => setEditingProduct({ ...editingProduct, reorderPoint: parseFloat(e.target.value) || 0 })}
+                        className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-white text-[#091426]"
+                      />
+                    </div>
+                  </>
+                )}
               </div>
 
-
+              {editError && <p role="alert" className="rounded border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-800">{editError}</p>}
 
               <div className="pt-3 border-t flex justify-end gap-2 flex-shrink-0">
                 <button
                   type="button"
-                  onClick={() => setEditingProduct(null)}
+                  onClick={() => {
+                    setEditingProduct(null);
+                    setEditParentSearch('');
+                    setEditError('');
+                  }}
+                  disabled={isSavingEdit}
                   className="px-4 py-2 border border-slate-300 text-slate-700 text-xs font-bold rounded hover:bg-slate-100"
                 >
                   Cancel
                 </button>
                 <button
                   type="submit"
+                  disabled={isSavingEdit}
                   className="px-4 py-2 bg-[#091426] text-white text-xs font-bold rounded hover:opacity-90 flex items-center gap-1.5"
                 >
                   <FloppyDisk className="w-3.5 h-3.5 text-emerald-400" />
-                  Update Product
-                </button>
-              </div>
-            </form>
-          </div>
-        </div>
-      )}
-      {coverEditingProduct && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-black/60 p-4">
-          <div className="w-full max-w-lg space-y-4 rounded-lg border border-slate-200 bg-white p-5 shadow-2xl">
-            <div className="flex items-start justify-between gap-3 border-b border-slate-200 pb-3">
-              <div>
-                <h3 className="text-sm font-bold text-slate-900">Cover Settings: {coverEditingProduct.name}</h3>
-                <p className="mt-1 text-xs text-slate-600">Available to all roles. This changes only the cover relationship, not product price or stock.</p>
-              </div>
-              <button
-                type="button"
-                onClick={() => setCoverEditingProduct(null)}
-                disabled={isSavingCover}
-                className="font-bold text-slate-500 hover:text-slate-900 disabled:opacity-50"
-                aria-label="Close cover settings"
-              >
-                ×
-              </button>
-            </div>
-            <form onSubmit={handleSaveCoverSettings} className="space-y-4">
-              <label className="flex items-start gap-2 rounded border border-sky-200 bg-sky-50 p-3 text-xs font-bold text-slate-800">
-                <input
-                  type="checkbox"
-                  checked={coverEnabled}
-                  onChange={event => {
-                    setCoverEnabled(event.target.checked);
-                    setCoverError('');
-                  }}
-                  className="mt-0.5"
-                />
-                <span>This product is a cover for another item</span>
-              </label>
-              {coverEnabled ? (
-                <div className="space-y-2">
-                  <label htmlFor="cover-parent-search" className="block text-xs font-bold text-slate-700">Search parent product by name or SKU</label>
-                  <input
-                    id="cover-parent-search"
-                    type="search"
-                    value={coverParentSearch}
-                    onChange={event => setCoverParentSearch(event.target.value)}
-                    placeholder="Search parent by name or SKU"
-                    aria-label="Search parent products by name or SKU"
-                    className="w-full rounded border border-slate-300 bg-white p-2 text-xs font-normal"
-                  />
-                  {selectedCoverParent ? (
-                    <p className="text-xs font-semibold text-violet-800">
-                      Selected parent: {selectedCoverParent.sku} — {selectedCoverParent.name}
-                    </p>
-                  ) : (
-                    <p className="text-xs text-slate-600">Select a parent item from the matching results below.</p>
-                  )}
-                  <div className="max-h-48 overflow-y-auto rounded border border-slate-200 bg-white" aria-label="Matching parent products">
-                    {matchingCoverSettingsParents.length ? matchingCoverSettingsParents.map(parent => {
-                      const isSelected = String(parent.id) === coverParentId;
-                      return (
-                        <button
-                          key={parent.id}
-                          type="button"
-                          aria-pressed={isSelected}
-                          onClick={() => setCoverParentId(String(parent.id))}
-                          className={`block w-full border-b border-slate-100 px-3 py-2 text-left text-xs last:border-b-0 ${
-                            isSelected ? 'bg-violet-100 font-bold text-violet-900' : 'text-slate-800 hover:bg-slate-50'
-                          }`}
-                        >
-                          <span className="font-mono font-bold">{parent.sku}</span>
-                          <span> — {parent.name}</span>
-                        </button>
-                      );
-                    }) : (
-                      <p className="p-3 text-xs text-slate-500">No parent products match this search.</p>
-                    )}
-                  </div>
-                  <p className="text-[11px] text-slate-600">The cover keeps independent stock; selling one parent item deducts one cover.</p>
-                </div>
-              ) : (
-                <p className="rounded border border-slate-200 bg-slate-50 p-3 text-xs text-slate-600">This product will be unlinked from its parent and treated as an independent item.</p>
-              )}
-              {coverError && <p role="alert" className="rounded border border-rose-200 bg-rose-50 p-3 text-xs font-semibold text-rose-800">{coverError}</p>}
-              <div className="flex justify-end gap-2 border-t border-slate-200 pt-3">
-                <button
-                  type="button"
-                  onClick={() => setCoverEditingProduct(null)}
-                  disabled={isSavingCover}
-                  className="rounded border border-slate-300 px-3 py-2 text-xs font-bold text-slate-700 disabled:opacity-50"
-                >
-                  Cancel
-                </button>
-                <button
-                  type="submit"
-                  disabled={isSavingCover}
-                  className="rounded bg-violet-800 px-3 py-2 text-xs font-bold text-white disabled:opacity-50"
-                >
-                  {isSavingCover ? 'Saving…' : 'Save Cover Settings'}
+                  {isSavingEdit ? 'Saving…' : 'Save Product'}
                 </button>
               </div>
             </form>

@@ -7,6 +7,7 @@ import { CustomerLedgerModal } from '../Customers/CustomerLedgerModal';
 import { PaymentVoucherModal } from '../Customers/PaymentVoucherModal';
 import { Search, Plus, Trash, Eye, Bank, Coins, Network } from 'iconoir-react';
 import { formatCustomerBalance } from '../../utils/customerBalance';
+import { appliedSalePayment, outstandingSaleBalance } from '../../utils/saleAccounting';
 
 export const CustomerDebtsView: React.FC = () => {
   const { 
@@ -471,10 +472,10 @@ export const CustomerDebtsView: React.FC = () => {
                       ₦{sale.grandTotal.toLocaleString('en-NG', { minimumFractionDigits: 2 })}
                     </td>
                     <td className="p-3 text-right font-medium text-emerald-700">
-                      ₦{(sale.amountPaid || 0).toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+                      ₦{appliedSalePayment(sale.amountPaid, sale.changeDue).toLocaleString('en-NG', { minimumFractionDigits: 2 })}
                     </td>
                     <td className="p-3 text-right font-semibold text-amber-800">
-                      ₦{(sale.debtAmount || (sale.grandTotal - (sale.amountPaid || 0))).toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+                      ₦{(sale.debtAmount ?? outstandingSaleBalance(sale.grandTotal, sale.amountPaid, sale.changeDue)).toLocaleString('en-NG', { minimumFractionDigits: 2 })}
                     </td>
                     <td className="p-3 text-center font-sans">
                       <button

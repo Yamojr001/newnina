@@ -50,7 +50,7 @@ class DashboardController extends Controller
         $totalPaid = DB::table('transactions')
             ->where('channel', $channel)
             ->where('status', 'COMPLETED')
-            ->sum('amount_paid');
+            ->sum(DB::raw('CASE WHEN amount_paid > change_due THEN amount_paid - change_due ELSE 0 END'));
 
         $directPayments = DB::table('customer_payments')
             ->where('channel', $channel)
@@ -62,11 +62,30 @@ class DashboardController extends Controller
             ->whereRaw('official_stock <= reorder_level')
             ->count();
 
-        // Customer Debt
         $openingDebtField = ($channel === 'official') ? 'official_opening_debt' : 'cash_opening_debt';
-        $totalOpeningDebt = DB::table('customers')->sum($openingDebtField);
-        $unpaidSales = max(0, $totalSales - $totalPaid);
-        $netCustomerDebt = max(0, $totalOpeningDebt + $unpaidSales - $directPayments);
+        $salesDebtByCustomer = DB::table('transactions')
+            ->where('channel', $channel)
+            ->whereNotIn('status', ['CANCELLED', 'Cancelled', 'VOIDED'])
+            ->whereNotNull('customer_id')
+            ->select('customer_id')
+            ->selectRaw('SUM(CASE WHEN payable_amount > amount_paid - change_due THEN payable_amount - amount_paid + change_due ELSE 0 END) as unpaid_amount')
+            ->groupBy('customer_id')
+            ->get()
+            ->keyBy('customer_id');
+        $paymentsByCustomer = DB::table('customer_payments')
+            ->where('channel', $channel)
+            ->select('customer_id')
+            ->selectRaw('SUM(amount) as paid_amount')
+            ->groupBy('customer_id')
+            ->get()
+            ->keyBy('customer_id');
+        $netCustomerDebt = 0.0;
+        foreach (DB::table('customers')->select('id', $openingDebtField)->get() as $customer) {
+            $balance = (float) $customer->{$openingDebtField}
+                + (float) ($salesDebtByCustomer[$customer->id]->unpaid_amount ?? 0)
+                - (float) ($paymentsByCustomer[$customer->id]->paid_amount ?? 0);
+            $netCustomerDebt += max(0, $balance);
+        }
 
         // Top Selling Products
         $topProducts = DB::table('sale_items')

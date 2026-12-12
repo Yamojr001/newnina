@@ -1,5 +1,6 @@
 import React, { useState, useMemo } from 'react';
 import { useERP } from '../../context/ERPContext';
+import { appliedSalePayment } from '../../utils/saleAccounting';
 import { 
   Cart, 
   Industry, 
@@ -119,7 +120,7 @@ export const DashboardView: React.FC = () => {
 
   // 2. Total Money Paid in Period (Spot sales paid in period + Debt collections collected in period)
   const totalMoneyPaidInRange = useMemo(() => {
-    const spotPaid = rangeSales.reduce((acc, s) => acc + (s.amountPaid || 0), 0);
+    const spotPaid = rangeSales.reduce((acc, s) => acc + appliedSalePayment(s.amountPaid, s.changeDue), 0);
 
     const debtCollections = (customerPayments || []).filter(p => {
       if (p.isDeleted) return false;

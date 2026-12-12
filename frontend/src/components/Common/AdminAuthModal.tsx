@@ -43,8 +43,8 @@ export const AdminAuthModal: React.FC = () => {
       const isValid = await verifyAdminEditPin(enteredPin.trim());
       if (isValid) {
         const actionToExecute = adminAuthRequest.onConfirm;
-        cancelAdminAuth();
         await actionToExecute();
+        cancelAdminAuth();
       } else {
         setErrorMsg('Invalid Authorization PIN or Password. Deletion aborted.');
       }
@@ -59,8 +59,10 @@ export const AdminAuthModal: React.FC = () => {
     setIsVerifying(true);
     try {
       const actionToExecute = adminAuthRequest.onConfirm;
-      cancelAdminAuth();
       await actionToExecute();
+      cancelAdminAuth();
+    } catch (err: any) {
+      setErrorMsg(err?.message || 'The requested change could not be completed.');
     } finally {
       setIsVerifying(false);
     }

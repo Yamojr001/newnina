@@ -16,6 +16,7 @@ import {
   Network
 } from 'iconoir-react';
 import { NinaBrandLogo } from '../Common/NinaBrandLogo';
+import { appliedSalePayment } from '../../utils/saleAccounting';
 
 type ReportSection = 'general' | 'financial' | 'stock';
 type DatePreset = 'TODAY' | 'YESTERDAY' | 'THIS_WEEK' | 'THIS_MONTH' | 'THIS_YEAR' | 'CUSTOM';
@@ -153,7 +154,7 @@ export const ReportsView: React.FC = () => {
     });
 
     const totalGrossSales = salesInPeriod.reduce((sum, s) => sum + (s.grandTotal || 0), 0);
-    const totalSpotPaid = salesInPeriod.reduce((sum, s) => sum + (s.amountPaid || 0), 0);
+    const totalSpotPaid = salesInPeriod.reduce((sum, s) => sum + appliedSalePayment(s.amountPaid, s.changeDue), 0);
     const totalCreditSales = salesInPeriod.reduce((sum, s) => sum + (s.debtAmount || 0), 0);
     const totalVatSales = salesInPeriod.reduce((sum, s) => sum + (s.vatTotal || 0), 0);
 
@@ -266,7 +267,7 @@ export const ReportsView: React.FC = () => {
         const b = getDailyBucket(s.date);
         b.salesCount += 1;
         b.grossSales += (s.grandTotal || 0);
-        b.spotCollected += (s.amountPaid || 0);
+        b.spotCollected += appliedSalePayment(s.amountPaid, s.changeDue);
       }
     }
 

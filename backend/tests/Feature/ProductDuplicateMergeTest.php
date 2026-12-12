@@ -246,8 +246,8 @@ class ProductDuplicateMergeTest extends TestCase
 
         $this->assertSame(8.0, (float) $parent->fresh()->official_stock);
         $this->assertSame(3.0, (float) $cover->fresh()->official_stock);
-        $this->assertSame(20.0, (float) $parent->fresh()->cash_stock);
-        $this->assertSame(8.0, (float) $cover->fresh()->cash_stock);
+        $this->assertSame(0.0, (float) $parent->fresh()->cash_stock);
+        $this->assertSame(0.0, (float) $cover->fresh()->cash_stock);
     }
 
     private function createCatalogUser(): User

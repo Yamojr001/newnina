@@ -2,6 +2,7 @@ import React from 'react';
 import { useERP } from '../../context/ERPContext';
 import { Printer, ArrowLeft, Trash } from 'iconoir-react';
 import { NinaBrandLogo } from '../Common/NinaBrandLogo';
+import { calculateSaleLine } from '../../utils/saleAccounting';
 
 export const ReceiptModal: React.FC = () => {
   const { viewReceipt, closeReceipt, deleteSale, requestAdminAuth, customers } = useERP();
@@ -24,13 +25,6 @@ export const ReceiptModal: React.FC = () => {
   );
   const accNo = matchingCustomer?.phone || viewReceipt.customerId || '4001802';
   const customerTin = matchingCustomer?.tin || viewReceipt.vatNumber || '—';
-
-  const firstItemWithDiscount = viewReceipt.items.find(i => typeof i.discountPercent === 'number' && i.discountPercent > 0);
-  const invoiceDiscPct = firstItemWithDiscount?.discountPercent !== undefined
-    ? firstItemWithDiscount.discountPercent
-    : (viewReceipt.discountTotal > 0 && viewReceipt.subtotal > 0
-        ? Math.round((viewReceipt.discountTotal / viewReceipt.subtotal) * 100)
-        : 7);
 
   const firstItemWithVat = viewReceipt.items.find(i => typeof i.vatRate === 'number' && i.vatRate > 0);
   const invoiceVatPct = isReceiptVat
@@ -61,8 +55,8 @@ export const ReceiptModal: React.FC = () => {
       title: 'Void & Delete Invoice Receipt',
       description: `Invoice Receipt #${viewReceipt.id} (${viewReceipt.customerName || 'Walk-in Customer'}) - Total: ₦${(viewReceipt.grandTotal || 0).toLocaleString()}`,
       warning: `Deleting this invoice will restock ${viewReceipt.items?.length || 0} product lines back into warehouse inventory, reverse the invoice amount from the customer card, and mark the invoice as cancelled.`,
-      onConfirm: () => {
-        deleteSale(viewReceipt.id);
+      onConfirm: async () => {
+        await deleteSale(viewReceipt.id);
         closeReceipt();
       }
     });
@@ -250,22 +244,25 @@ export const ReceiptModal: React.FC = () => {
                 <th className="p-2 text-center w-[16%] border-r border-[#c5c6cd]/60">Unit Price</th>
                 <th className="p-2 text-center w-[5%] border-r border-[#c5c6cd]/60">Qty</th>
                 <th className="p-2 text-center w-[16%] border-r border-[#c5c6cd]/60">Unit Total</th>
-                <th className="p-2 text-center w-[11%] border-r border-[#c5c6cd]/60">Discount ({invoiceDiscPct}%)</th>
+                <th className="p-2 text-center w-[11%] border-r border-[#c5c6cd]/60">Discount</th>
                 <th className="p-2 text-center w-[12%] border-r border-[#c5c6cd]/60">VAT ({invoiceVatPct}%)</th>
                 <th className="p-2 text-center w-[16%]">Total</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-[#c5c6cd]/50">
               {viewReceipt.items.map((item, idx) => {
-                const itemGrossTotal = item.total || (item.unitPrice * item.qty);
                 const discPercent = item.discountPercent || 0;
-                const discAmount = itemGrossTotal * (discPercent / 100);
-                
-                // Determine VAT rate & amount strictly based on receipt's vatMode / isVat flag / paymentChannel
                 const vatRate = isReceiptVat ? (item.vatRate || 0.075) : 0;
-                const vatAmount = isReceiptVat ? (itemGrossTotal - discAmount) * vatRate : 0;
-
-                const itemPayable = (itemGrossTotal - discAmount) + vatAmount;
+                const line = calculateSaleLine({
+                  quantity: item.qty,
+                  unitPrice: item.unitPrice,
+                  discountPercent: discPercent,
+                  vatRate,
+                });
+                const itemGrossTotal = line.subtotal;
+                const discAmount = line.discountAmount;
+                const vatAmount = line.vatAmount;
+                const itemPayable = line.payableAmount;
 
                 return (
                   <tr key={idx} className="hover:bg-slate-50/50 transition-colors">
