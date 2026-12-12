@@ -205,7 +205,7 @@ class ProductDuplicateMergeTest extends TestCase
         $this->assertSame(0, AuditLog::where('action', 'UPDATE_PRODUCT_COVER')->count());
     }
 
-    public function test_cover_relationship_is_shared_across_channels_and_cash_sale_uses_cash_cover_stock(): void
+    public function test_cover_relationship_is_shared_across_channels_and_cash_sale_uses_official_stock(): void
     {
         $admin = User::create([
             'name' => 'Cover Scope Admin',
@@ -244,9 +244,10 @@ class ProductDuplicateMergeTest extends TestCase
             ]],
         ])->assertCreated();
 
-        $this->assertSame(18.0, (float) $parent->fresh()->cash_stock);
-        $this->assertSame(6.0, (float) $cover->fresh()->cash_stock);
-        $this->assertSame(5.0, (float) $cover->fresh()->official_stock);
+        $this->assertSame(8.0, (float) $parent->fresh()->official_stock);
+        $this->assertSame(3.0, (float) $cover->fresh()->official_stock);
+        $this->assertSame(20.0, (float) $parent->fresh()->cash_stock);
+        $this->assertSame(8.0, (float) $cover->fresh()->cash_stock);
     }
 
     private function createCatalogUser(): User

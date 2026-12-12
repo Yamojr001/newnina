@@ -10,6 +10,7 @@ use App\Models\Customer;
 use App\Models\CustomerLedgerEntry;
 use App\Models\InventoryRecord;
 use App\Models\ChannelSequence;
+use App\Models\ProductionBatch;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
@@ -86,7 +87,7 @@ class TransactionController extends Controller
             'amount_paid' => 'required|numeric|gte:0',
             'items' => 'required|array|min:1',
             'items.*.product_id' => 'required|exists:products,id',
-            'items.*.quantity' => 'required|numeric|gt:0',
+            'items.*.quantity' => 'required|numeric|gt:0|decimal:0,2',
             'items.*.unit_price' => 'required|numeric|gte:0',
             'notes' => 'nullable|string',
         ];
@@ -156,25 +157,25 @@ class TransactionController extends Controller
             // 4. Deduct Stock & Record Items
             foreach ($validated['items'] as $itemData) {
                 $product = Product::lockForUpdate()->findOrFail($itemData['product_id'])->canonicalProduct(true);
-                $qty = (float) $itemData['quantity'];
+                $qty = round((float) $itemData['quantity'], 2);
                 $unitPrice = (float) $itemData['unit_price'];
                 $subtotal = round($qty * $unitPrice, 2);
 
-                if ($channel === 'official') {
-                    $product->official_stock -= $qty;
-                } else {
-                    $product->cash_stock -= $qty;
-                }
+                $product->official_stock = round((float) $product->official_stock - $qty, 2);
                 $product->save();
+
+                if ($channel === 'cash') {
+                    $this->deductProductionBatches($product->id, $qty);
+                }
 
                 // Inventory Record Audit
                 InventoryRecord::create([
-                    'channel' => $channel,
+                    'channel' => 'official',
                     'product_id' => $product->id,
                     'type' => 'STOCK_OUT',
                     'quantity_change' => -$qty,
-                    'quantity_after' => ($channel === 'official') ? $product->official_stock : $product->cash_stock,
-                    'reason' => "POS Sale: {$receiptNo}",
+                    'quantity_after' => $product->official_stock,
+                    'reason' => strtoupper($channel) . " POS Sale: {$receiptNo}",
                     'recorded_by_user_id' => $user->id ?? null,
                     'recorded_by_name' => $user->name ?? 'Admin',
                 ]);
@@ -184,22 +185,20 @@ class TransactionController extends Controller
                     ->lockForUpdate()
                     ->first();
                 if ($coverProduct) {
-                    if ($channel === 'official') {
-                        $coverProduct->official_stock -= $qty;
-                        $coverStockAfter = (float) $coverProduct->official_stock;
-                    } else {
-                        $coverProduct->cash_stock -= $qty;
-                        $coverStockAfter = (float) $coverProduct->cash_stock;
+                    $coverProduct->official_stock = round((float) $coverProduct->official_stock - $qty, 2);
+                    $coverStockAfter = (float) $coverProduct->official_stock;
+                    if ($channel === 'cash') {
+                        $this->deductProductionBatches($coverProduct->id, $qty);
                     }
                     $coverProduct->save();
 
                     InventoryRecord::create([
-                        'channel' => $channel,
+                        'channel' => 'official',
                         'product_id' => $coverProduct->id,
                         'type' => 'STOCK_OUT',
                         'quantity_change' => -$qty,
                         'quantity_after' => $coverStockAfter,
-                        'reason' => "POS Sale: {$receiptNo} (cover for {$product->sku})",
+                        'reason' => strtoupper($channel) . " POS Sale: {$receiptNo} (cover for {$product->sku})",
                         'recorded_by_user_id' => $user->id ?? null,
                         'recorded_by_name' => $user->name ?? 'Admin',
                     ]);
@@ -245,6 +244,30 @@ class TransactionController extends Controller
                 'transaction' => $tx->load('items'),
             ], 201);
         });
+    }
+
+    private function deductProductionBatches(int $productId, float $quantity): void
+    {
+        $remaining = round($quantity, 2);
+        $batches = ProductionBatch::query()
+            ->where('product_id', $productId)
+            ->where('quantity_kg', '>', 0)
+            ->orderByDesc('date')
+            ->orderByDesc('id')
+            ->lockForUpdate()
+            ->get();
+
+        foreach ($batches as $batch) {
+            if ($remaining <= 0) {
+                break;
+            }
+
+            $batchQuantity = (float) $batch->quantity_kg;
+            $deduction = min($remaining, $batchQuantity);
+            $batch->quantity_kg = round($batchQuantity - $deduction, 2);
+            $batch->save();
+            $remaining = round($remaining - $deduction, 2);
+        }
     }
 
     public function update(Request $request, $id): JsonResponse

@@ -381,26 +381,12 @@ export const computeInventoryRecords = (
   prods: Product[],
   batches: ProductionBatch[],
   salesList: Transaction[],
-  scope: SystemScope = 'official'
+  _scope: SystemScope = 'official'
 ): InventoryRecord[] => {
-  // Filter batches strictly by channel scope
-  const scopedBatches = batches.filter(b => {
-    if (scope === 'official') return (b.channel as string) === 'OFFICIAL' || !b.channel;
-    if (scope === 'cash') return (b.channel as string) === 'CASH';
-    return true;
-  });
-
-  // Filter sales strictly by channel scope
-  const scopedSales = salesList.filter(s => {
-    if ((s.status as string) === 'Cancelled' || (s.status as string) === 'CANCELLED') return false;
-    if (scope === 'official') {
-      return s.channel === 'OFFICIAL' || s.vatMode === 'VAT' || s.isVat === true || s.paymentChannel === 'BANK';
-    }
-    if (scope === 'cash') {
-      return s.channel === 'CASH' || s.vatMode === 'NON_VAT' || (!s.isVat && s.vatMode !== 'VAT' && s.paymentChannel !== 'BANK');
-    }
-    return true;
-  });
+  const scopedBatches = batches;
+  const scopedSales = salesList.filter(
+    sale => (sale.status as string) !== 'Cancelled' && (sale.status as string) !== 'CANCELLED'
+  );
 
   // Precompute production totals by product ID, SKU, and Name
   const prodTotals = new Map<string, number>();
@@ -445,14 +431,7 @@ export const computeInventoryRecords = (
     const cash_stock = Number(p.cash_stock) || 0;
     const total_stock = Number(p.total_stock) || (official_stock + cash_stock);
 
-    let available = Number(p.stockQuantity) || 0;
-    if (scope === 'official') {
-      available = p.official_stock !== undefined ? official_stock : (Number(p.stockQuantity) || 0);
-    } else if (scope === 'cash') {
-      available = p.cash_stock !== undefined ? cash_stock : 0;
-    } else if (scope === 'merged') {
-      available = total_stock;
-    }
+    const available = p.official_stock !== undefined ? official_stock : (Number(p.stockQuantity) || 0);
 
     const openingStock = available - produced + sold;
     const minStock = Number(p.reorderPoint) || 100;
@@ -3009,15 +2988,11 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       if (!quantity) return product;
 
       const officialStock = Number(product.official_stock ?? (newTx.channel === 'OFFICIAL' ? product.stockQuantity : 0)) || 0;
-      const cashStock = Number(product.cash_stock ?? (newTx.channel === 'CASH' ? product.stockQuantity : 0)) || 0;
-      const nextOfficialStock = officialStock - (newTx.channel === 'OFFICIAL' ? quantity : 0);
-      const nextCashStock = cashStock - (newTx.channel === 'CASH' ? quantity : 0);
+      const cashStock = 0;
+      const nextOfficialStock = officialStock - quantity;
+      const nextCashStock = cashStock;
       const totalStock = nextOfficialStock + nextCashStock;
-      const nextStockQuantity = systemScope === 'official'
-        ? nextOfficialStock
-        : systemScope === 'cash'
-          ? nextCashStock
-          : totalStock;
+      const nextStockQuantity = nextOfficialStock;
 
       return {
         ...product,
@@ -3457,10 +3432,11 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       throw new Error('Select Official or Cash before recording a production batch.');
     }
 
-    const batchChannel: 'OFFICIAL' | 'CASH' = systemScope === 'cash' ? 'CASH' : 'OFFICIAL';
-    if (data.channel && data.channel !== batchChannel) {
+    const activeChannel: 'OFFICIAL' | 'CASH' = systemScope === 'cash' ? 'CASH' : 'OFFICIAL';
+    if (data.channel && data.channel !== activeChannel) {
       throw new Error('Production can only be recorded in the active system.');
     }
+    const batchChannel: 'OFFICIAL' = 'OFFICIAL';
     if (!/^\d+$/.test(String(product.id))) {
       throw new Error('Wait for this product to sync to the backend before recording production.');
     }
@@ -3550,16 +3526,15 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     setProducts(prev => {
       const next = prev.map(item => {
         if (item.id !== product.id) return item;
-        const officialStock = Number(item.official_stock ?? (batchChannel === 'OFFICIAL' ? item.stockQuantity : 0)) || 0;
-        const cashStock = Number(item.cash_stock ?? (batchChannel === 'CASH' ? item.stockQuantity : 0)) || 0;
-        const newOff = batchChannel === 'OFFICIAL' ? officialStock + data.quantityKg : officialStock;
-        const newCsh = batchChannel === 'CASH' ? cashStock + data.quantityKg : cashStock;
+        const officialStock = Number(item.official_stock ?? item.stockQuantity) || 0;
+        const newOff = officialStock + data.quantityKg;
+        const newCsh = 0;
         return {
           ...item,
           official_stock: newOff,
           cash_stock: newCsh,
           total_stock: newOff + newCsh,
-          stockQuantity: batchChannel === 'OFFICIAL' ? newOff : newCsh,
+          stockQuantity: newOff,
         };
       });
       try {
@@ -3641,16 +3616,14 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
 
   const adjustStock = (productId: string, quantityChange: number, reason: string) => {
     const rawId = String(productId).replace(/^inv-/, '');
-    const isOff = systemScope === 'official';
-    const isCsh = systemScope === 'cash';
 
     setInventory(prev => prev.map(invItem => {
       const invRaw = String(invItem.id).replace(/^inv-/, '');
       if (invRaw === rawId || invItem.sku === rawId || invItem.id === productId || invItem.id === `inv-${rawId}`) {
         const newProduced = invItem.produced + quantityChange;
         const newAvailable = (invItem.openingStock + newProduced) - invItem.sold;
-        const newOff = isOff ? (invItem.official_stock || 0) + quantityChange : invItem.official_stock;
-        const newCsh = isCsh ? (invItem.cash_stock || 0) + quantityChange : invItem.cash_stock;
+        const newOff = (invItem.official_stock ?? invItem.available) + quantityChange;
+        const newCsh = 0;
         return {
           ...invItem,
           produced: newProduced,
@@ -3667,11 +3640,11 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     setProducts(prev => prev.map(p => {
       const pRaw = String(p.id).replace(/^inv-/, '');
       if (pRaw === rawId || p.sku === rawId || String(p.id) === String(productId)) {
-        const newOff = isOff ? (p.official_stock ?? p.stockQuantity) + quantityChange : p.official_stock;
-        const newCsh = isCsh ? (p.cash_stock ?? 0) + quantityChange : p.cash_stock;
+        const newOff = (p.official_stock ?? p.stockQuantity) + quantityChange;
+        const newCsh = 0;
         return {
           ...p,
-          stockQuantity: p.stockQuantity + quantityChange,
+          stockQuantity: newOff,
           official_stock: newOff,
           cash_stock: newCsh,
           total_stock: ((newOff || 0) + (newCsh || 0))
@@ -3717,8 +3690,8 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       official_price: Number(created.unitPrice ?? created.official_price ?? created.cash_price) || 0,
       cash_price: Number(created.unitPrice ?? created.cash_price ?? created.official_price) || 0,
       cost_price: Number(created.costPerUnit) || 0,
-      official_stock: Number(created.official_stock ?? (systemScope === 'official' ? created.stockQuantity : 0)) || 0,
-      cash_stock: Number(created.cash_stock ?? (systemScope === 'cash' ? created.stockQuantity : 0)) || 0,
+      official_stock: (Number(created.official_stock) || 0) + (Number(created.cash_stock) || 0) || Number(created.stockQuantity) || 0,
+      cash_stock: 0,
       is_cover: Boolean(created.is_cover),
       parent_product_id: created.is_cover ? Number(created.parent_product_id) : null,
       temp_id: tempId,
@@ -3770,16 +3743,9 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       cost_price: Number(synchronizedProduct.costPerUnit) || 0,
       is_cover: Boolean(synchronizedProduct.is_cover),
       parent_product_id: synchronizedProduct.is_cover ? Number(synchronizedProduct.parent_product_id) : null,
-      ...(systemScope === 'official' ? {
-        official_stock: Number(synchronizedProduct.official_stock ?? synchronizedProduct.stockQuantity) || 0,
-      } : {}),
-      ...(systemScope === 'cash' ? {
-        cash_stock: Number(synchronizedProduct.cash_stock ?? synchronizedProduct.stockQuantity) || 0,
-      } : {}),
-      ...(systemScope === 'merged' ? {
-        official_stock: Number(synchronizedProduct.official_stock) || 0,
-        cash_stock: Number(synchronizedProduct.cash_stock) || 0,
-      } : {}),
+      official_stock: (Number(synchronizedProduct.official_stock ?? synchronizedProduct.stockQuantity) || 0)
+        + (Number(synchronizedProduct.cash_stock) || 0),
+      cash_stock: 0,
     };
     const pendingCreate = offlineQueue.find(item =>
       item.entity_type === 'product' &&
@@ -4165,19 +4131,37 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     });
   };
 
-  const deleteProductionBatch = (batchId: string) => {
+  const deleteProductionBatch = async (batchId: string): Promise<void> => {
     const target = productionBatches.find(b => b.id === batchId);
-    if (target && target.productId) {
-      setProducts(prev => prev.map(p => {
-        if (p.id === target.productId || p.name === target.productName) {
-          return {
-            ...p,
-            stockQuantity: Math.max(0, (Number(p.stockQuantity) || 0) - (Number(target.quantityKg) || 0))
-          };
-        }
-        return p;
-      }));
+    if (!target) return;
+    if (!isBackendConnected || !/^\d+$/.test(String(batchId))) {
+      throw new Error('Connect to the backend before deleting a saved production batch.');
     }
+
+    await apiClient.deleteProductionBatch(batchId);
+    const quantity = Number(target.quantityKg) || 0;
+    setProducts(prev => prev.map(product => {
+      if (String(product.id) !== String(target.productId)) return product;
+      const officialStock = (Number(product.official_stock ?? product.stockQuantity) || 0) - quantity;
+      return {
+        ...product,
+        official_stock: officialStock,
+        cash_stock: 0,
+        total_stock: officialStock,
+        stockQuantity: officialStock,
+      };
+    }));
+    setInventory(prev => prev.map(item => {
+      if (String(item.id).replace(/^inv-/, '') !== String(target.productId)) return item;
+      return {
+        ...item,
+        produced: item.produced - quantity,
+        available: item.available - quantity,
+        official_stock: (item.official_stock ?? item.available) - quantity,
+        cash_stock: 0,
+        total_stock: (item.official_stock ?? item.available) - quantity,
+      };
+    }));
     setProductionBatches(prev => prev.map(b => b.id === batchId ? { 
       ...b, 
       isDeleted: true, 
@@ -4191,8 +4175,6 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       stored[batchId] = { isDeleted: true, deletedAt: new Date().toISOString() };
       localStorage.setItem('nina_deleted_batches_meta', JSON.stringify(stored));
     } catch {}
-
-    apiClient.deleteProductionBatch(batchId).catch(err => console.warn('[ApiClient] Delete production batch failed:', err));
 
     logAuditEvent({
       action: 'DELETE_PRODUCTION',

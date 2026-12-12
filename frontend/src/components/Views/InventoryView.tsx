@@ -50,8 +50,6 @@ export const InventoryView: React.FC = () => {
 
   const totalSKUs = inventory.length;
   const totalAvailable = inventory.reduce((acc, i) => acc + i.available, 0);
-  const totalOfficialStock = inventory.reduce((acc, i) => acc + (i.official_stock || 0), 0);
-  const totalCashStock = inventory.reduce((acc, i) => acc + (i.cash_stock || 0), 0);
   const lowStockCount = inventory.filter((i) => i.status === 'LOW STOCK').length;
   const outOfStockCount = inventory.filter((i) => i.status === 'OUT OF STOCK').length;
 
@@ -75,9 +73,7 @@ export const InventoryView: React.FC = () => {
             <h2 className="text-xl font-bold text-[#091426]">Stock Inventory Balance</h2>
           </div>
           <p className="text-xs text-[#45474c]">
-            {systemScope === 'merged' 
-              ? 'Consolidated overview showing Section 1, Section 2, and Total physical inventory'
-              : 'Real-time finished goods inventory balance, receipts, and availability positions'}
+            Shared Official stock balance, production receipts, and sales across both systems.
           </p>
         </div>
         <div className="flex items-center gap-2">
@@ -90,7 +86,7 @@ export const InventoryView: React.FC = () => {
             <span>Print Price List</span>
           </button>
           <div className="bg-[#eef4ff] border border-[#c5c6cd] px-3 py-1 text-xs font-mono-data font-semibold text-[#091426] rounded">
-            {systemScope === 'merged' ? 'CONSOLIDATED: Total = Stock A + Stock B' : 'FORMULA: Available = (Opening + Produced) - Sold'}
+            SHARED STOCK SOURCE: OFFICIAL
           </div>
         </div>
       </div>
@@ -107,85 +103,33 @@ export const InventoryView: React.FC = () => {
           </div>
         </div>
 
-        {systemScope === 'merged' ? (
-          <>
-            <div className="bg-white border border-blue-200 p-4 flex items-center justify-between">
-              <div>
-                <span className="text-[11px] font-bold text-blue-900 uppercase tracking-wider block">Stock A</span>
-                <span className="font-mono-data text-2xl font-bold text-blue-900 mt-1 block">
-                  {totalOfficialStock.toLocaleString()}
-                </span>
-              </div>
-              <div className="w-10 h-10 bg-blue-50 rounded flex items-center justify-center text-blue-800">
-                <CheckCircle className="w-5 h-5" />
-              </div>
-            </div>
-
-            <div className="bg-white border border-emerald-200 p-4 flex items-center justify-between">
-              <div>
-                <span className="text-[11px] font-bold text-emerald-900 uppercase tracking-wider block">Stock B</span>
-                <span className="font-mono-data text-2xl font-bold text-emerald-900 mt-1 block">
-                  {totalCashStock.toLocaleString()}
-                </span>
-              </div>
-              <div className="w-10 h-10 bg-emerald-50 rounded flex items-center justify-center text-emerald-800">
-                <CheckCircle className="w-5 h-5" />
-              </div>
-            </div>
-
-            <div className="bg-white border border-slate-300 p-4 flex items-center justify-between">
-              <div>
-                <span className="text-[11px] font-bold text-slate-800 uppercase tracking-wider block">Total Available</span>
-                <span className="font-mono-data text-2xl font-bold text-[#091426] mt-1 block">
-                  {totalAvailable.toLocaleString()}
-                </span>
-              </div>
-              <div className="w-10 h-10 bg-slate-100 rounded flex items-center justify-center text-slate-800">
-                <Box className="w-5 h-5" />
-              </div>
-            </div>
-          </>
-        ) : (
-          <>
-            <div className="bg-white border border-[#c5c6cd] p-4 flex items-center justify-between">
-              <div>
-                <span className="text-[11px] font-bold text-[#45474c] uppercase tracking-wider block">
-                  Available Stock
-                </span>
-                <span className="font-mono-data text-2xl font-bold text-[#091426] mt-1 block">
-                  {totalAvailable.toLocaleString()}
-                </span>
-              </div>
-              <div className="w-10 h-10 bg-emerald-50 rounded flex items-center justify-center text-emerald-700">
-                <CheckCircle className="w-5 h-5" />
-              </div>
-            </div>
-
-            <div className="bg-white border border-[#c5c6cd] p-4 flex items-center justify-between">
-              <div>
-                <span className="text-[11px] font-bold text-[#45474c] uppercase tracking-wider block">Low Stock Warnings</span>
-                <span className="font-mono-data text-2xl font-bold text-amber-600 mt-1 block">
-                  {lowStockCount} Items
-                </span>
-              </div>
-              <div className="w-10 h-10 bg-amber-50 rounded flex items-center justify-center text-amber-600">
-                <WarningTriangle className="w-5 h-5" />
-              </div>
-            </div>
-
-            <div className="bg-white border border-[#c5c6cd] p-4 flex items-center justify-between">
-              <div>
-                <span className="text-[11px] font-bold text-[#45474c] uppercase tracking-wider block">Out of Stock</span>
-                <span className="font-mono-data text-2xl font-bold text-[#ba1a1a] mt-1 block">
-                  {outOfStockCount} Items
-                </span>
-              </div>
-              <div className="w-10 h-10 bg-rose-50 rounded flex items-center justify-center text-[#ba1a1a]">
-                <WarningTriangle className="w-5 h-5" />
-              </div>
-            </div>
-          </>
-        )}
+        <div className="bg-white border border-[#c5c6cd] p-4 flex items-center justify-between">
+          <div>
+            <span className="text-[11px] font-bold text-[#45474c] uppercase tracking-wider block">Available Stock</span>
+            <span className="font-mono-data text-2xl font-bold text-[#091426] mt-1 block">{totalAvailable.toLocaleString()}</span>
+          </div>
+          <div className="w-10 h-10 bg-emerald-50 rounded flex items-center justify-center text-emerald-700">
+            <CheckCircle className="w-5 h-5" />
+          </div>
+        </div>
+        <div className="bg-white border border-[#c5c6cd] p-4 flex items-center justify-between">
+          <div>
+            <span className="text-[11px] font-bold text-[#45474c] uppercase tracking-wider block">Low Stock Warnings</span>
+            <span className="font-mono-data text-2xl font-bold text-amber-600 mt-1 block">{lowStockCount} Items</span>
+          </div>
+          <div className="w-10 h-10 bg-amber-50 rounded flex items-center justify-center text-amber-600">
+            <WarningTriangle className="w-5 h-5" />
+          </div>
+        </div>
+        <div className="bg-white border border-[#c5c6cd] p-4 flex items-center justify-between">
+          <div>
+            <span className="text-[11px] font-bold text-[#45474c] uppercase tracking-wider block">Out of Stock</span>
+            <span className="font-mono-data text-2xl font-bold text-[#ba1a1a] mt-1 block">{outOfStockCount} Items</span>
+          </div>
+          <div className="w-10 h-10 bg-rose-50 rounded flex items-center justify-center text-[#ba1a1a]">
+            <WarningTriangle className="w-5 h-5" />
+          </div>
+        </div>
       </div>
 
       {/* Filter Controls Bar */}
@@ -228,20 +172,10 @@ export const InventoryView: React.FC = () => {
                 <th className="p-3">SKU Code</th>
                 <th className="p-3">Item Description</th>
                 <th className="p-3">Location</th>
-                {systemScope === 'merged' ? (
-                  <>
-                    <th className="p-3 text-right text-blue-900">Stock A</th>
-                    <th className="p-3 text-right text-emerald-900">Stock B</th>
-                    <th className="p-3 text-right">Total Available</th>
-                  </>
-                ) : (
-                  <>
-                    <th className="p-3 text-right">Opening</th>
-                    <th className="p-3 text-right">Produced</th>
-                    <th className="p-3 text-right">Sold</th>
-                    <th className="p-3 text-right">Available Stock</th>
-                  </>
-                )}
+                <th className="p-3 text-right">Opening</th>
+                <th className="p-3 text-right">Produced</th>
+                <th className="p-3 text-right">Sold</th>
+                <th className="p-3 text-right">Available Stock</th>
                 <th className="p-3 text-right">Min Threshold</th>
                 <th className="p-3 text-center">Status</th>
                 <th className="p-3 text-center">Action</th>
@@ -251,50 +185,22 @@ export const InventoryView: React.FC = () => {
               {filtered.map((item) => {
                 const soldQty = item.sold;
 
-                const offStock = item.official_stock || 0;
-                const cshStock = item.cash_stock || 0;
-                const totStock = item.total_stock || (offStock + cshStock);
-
                 return (
                   <tr key={item.id} className="hover:bg-[#eef4ff]/40 transition-colors">
                     <td className="p-3 font-mono-data font-bold text-[#091426]">{item.sku}</td>
                     <td className="p-3 font-semibold text-[#0d1c2d]">{item.productName}</td>
                     <td className="p-3 text-[#45474c]">{item.location}</td>
 
-                    {systemScope === 'merged' ? (
-                      <>
-                        <td className="p-3 font-mono-data text-right font-bold text-blue-900 bg-blue-50/40">
-                          {offStock.toLocaleString()}
-                        </td>
-                        <td className="p-3 font-mono-data text-right font-bold text-emerald-900 bg-emerald-50/40">
-                          {cshStock.toLocaleString()}
-                        </td>
-                        <td className="p-3 font-mono-data text-right font-bold text-sm bg-slate-50">
-                          {totStock < 0 ? (
-                            <span className="text-rose-700 font-black">-{Math.abs(totStock).toLocaleString()}</span>
-                          ) : (
-                            <span className="text-[#091426]">{totStock.toLocaleString()}</span>
-                          )}
-                        </td>
-                      </>
-                    ) : (
-                      <>
-                        <td className="p-3 font-mono-data text-right text-[#45474c]">{item.openingStock.toLocaleString()}</td>
-                        <td className="p-3 font-mono-data text-right text-emerald-700 font-semibold">+{item.produced.toLocaleString()}</td>
-                        <td className="p-3 font-mono-data text-right text-[#ba1a1a] font-semibold">-{soldQty.toLocaleString()}</td>
-                        <td className="p-3 font-mono-data text-right font-bold text-sm bg-slate-50">
-                          {item.available < 0 ? (
-                            <span className="text-rose-700 font-black">
-                              -{Math.abs(item.available).toLocaleString()}
-                            </span>
-                          ) : (
-                            <span className="text-[#091426]">
-                              {item.available.toLocaleString()}
-                            </span>
-                          )}
-                        </td>
-                      </>
-                    )}
+                    <td className="p-3 font-mono-data text-right text-[#45474c]">{item.openingStock.toLocaleString()}</td>
+                    <td className="p-3 font-mono-data text-right text-emerald-700 font-semibold">+{item.produced.toLocaleString()}</td>
+                    <td className="p-3 font-mono-data text-right text-[#ba1a1a] font-semibold">-{soldQty.toLocaleString()}</td>
+                    <td className="p-3 font-mono-data text-right font-bold text-sm bg-slate-50">
+                      {item.available < 0 ? (
+                        <span className="text-rose-700 font-black">-{Math.abs(item.available).toLocaleString()}</span>
+                      ) : (
+                        <span className="text-[#091426]">{item.available.toLocaleString()}</span>
+                      )}
+                    </td>
                   <td className="p-3 font-mono-data text-right text-[#45474c]">{item.minStock.toLocaleString()}</td>
                   <td className="p-3 text-center">
                     <span
@@ -313,7 +219,6 @@ export const InventoryView: React.FC = () => {
                   </td>
                   <td className="p-3 text-center">
                     <div className="flex items-center justify-center gap-1.5">
-                        {systemScope !== 'merged' ? (
                         <button
                           onClick={() => {
                             setAdjustingItem(item);
@@ -325,9 +230,6 @@ export const InventoryView: React.FC = () => {
                           <RefreshDouble className="w-3 h-3" />
                           Adjust
                         </button>
-                        ) : (
-                          <span className="text-[10px] text-slate-400">Choose Official or Cash to adjust</span>
-                        )}
                         {hasPermission('adjust_inventory') && (
                         <button
                           onClick={() => {

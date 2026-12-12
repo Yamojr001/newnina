@@ -31,9 +31,7 @@ export const PrintPriceListModal: React.FC<PrintPriceListModalProps> = ({ isOpen
   }, [products]);
 
   const getStock = (p: Product) => {
-    if (isOfficial) return Number(p.official_stock !== undefined ? p.official_stock : p.stockQuantity) || 0;
-    if (isCash) return Number(p.cash_stock !== undefined ? p.cash_stock : 0) || 0;
-    return Number(p.total_stock) || ((Number(p.official_stock) || 0) + (Number(p.cash_stock) || 0));
+    return Number(p.official_stock !== undefined ? p.official_stock : p.stockQuantity) || 0;
   };
 
   const getPrice = (p: Product) => {

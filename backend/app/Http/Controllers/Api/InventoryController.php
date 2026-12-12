@@ -30,14 +30,10 @@ class InventoryController extends Controller
 
         $products = $query->get()->map(function ($p) use ($channel) {
             $arr = $p->toArray();
-            if ($channel === 'official') {
-                $arr['stock_qty'] = (float) $p->official_stock;
-                $arr['unit_price'] = (float) $p->official_price;
-            } elseif ($channel === 'cash') {
-                $arr['stock_qty'] = (float) $p->cash_stock;
+            $arr['stock_qty'] = (float) $p->official_stock;
+            if ($channel === 'cash') {
                 $arr['unit_price'] = (float) $p->cash_price;
             } else {
-                $arr['stock_qty'] = (float) ($p->official_stock + $p->cash_stock);
                 $arr['unit_price'] = (float) $p->official_price;
             }
             return $arr;
@@ -51,29 +47,18 @@ class InventoryController extends Controller
      */
     public function records(Request $request): JsonResponse
     {
-        $channel = $request->attributes->get('channel', 'official');
         $query = InventoryRecord::with('product')->orderBy('id', 'desc');
-
-        if ($channel !== 'merged') {
-            $query->where('channel', $channel);
-        }
 
         return response()->json($query->take(100)->get());
     }
 
     /**
-     * Adjust stock strictly within active channel.
+     * Adjust the shared Official stock balance from any channel view.
      */
     public function adjustStock(Request $request): JsonResponse
     {
         $channel = $request->attributes->get('channel', 'official');
         $user = $request->user();
-
-        if ($channel === 'merged') {
-            return response()->json([
-                'message' => 'Stock adjustments must be performed within a specific channel (Official or Cash).',
-            ], 422);
-        }
 
         if (!$request->has('type') && $request->has('quantity_change')) {
             $change = (float) $request->input('quantity_change');
@@ -90,33 +75,28 @@ class InventoryController extends Controller
             'reason' => 'required|string|max:255',
         ]);
 
-        return DB::transaction(function () use ($validated, $channel, $user) {
+        return DB::transaction(function () use ($validated, $user) {
             $product = Product::lockForUpdate()->findOrFail($validated['product_id'])->canonicalProduct(true);
             $qty = (float) $validated['quantity'];
             $type = $validated['type'];
 
+            $current = (float) $product->official_stock;
             $change = 0;
             if ($type === 'STOCK_IN') {
                 $change = abs($qty);
             } elseif ($type === 'STOCK_OUT') {
                 $change = -abs($qty);
             } else { // ADJUSTMENT
-                $current = ($channel === 'official') ? (float) $product->official_stock : (float) $product->cash_stock;
                 $change = $qty - $current;
             }
 
-            if ($channel === 'official') {
-                $product->official_stock += $change;
-                $product->save();
-                $newStock = $product->official_stock;
-            } else {
-                $product->cash_stock += $change;
-                $product->save();
-                $newStock = $product->cash_stock;
-            }
+            $product->official_stock = round($current + $change, 2);
+            $product->cash_stock = 0;
+            $product->save();
+            $newStock = (float) $product->official_stock;
 
             $record = InventoryRecord::create([
-                'channel' => $channel,
+                'channel' => 'official',
                 'product_id' => $product->id,
                 'type' => $type,
                 'quantity_change' => $change,
@@ -127,7 +107,7 @@ class InventoryController extends Controller
             ]);
 
             return response()->json([
-                'message' => "Stock adjusted successfully in " . ucfirst($channel) . " inventory.",
+                'message' => 'Shared Official stock adjusted successfully.',
                 'product' => $product,
                 'record' => $record,
             ]);

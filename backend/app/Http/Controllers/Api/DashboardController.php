@@ -56,11 +56,10 @@ class DashboardController extends Controller
             ->where('channel', $channel)
             ->sum('amount');
 
-        $stockField = ($channel === 'official') ? 'official_stock' : 'cash_stock';
-        $totalUnitsInStock = DB::table('products')->where('is_active', true)->sum($stockField);
+        $totalUnitsInStock = DB::table('products')->where('is_active', true)->sum('official_stock');
         $lowStockCount = DB::table('products')
             ->where('is_active', true)
-            ->whereRaw("{$stockField} <= reorder_level")
+            ->whereRaw('official_stock <= reorder_level')
             ->count();
 
         // Customer Debt

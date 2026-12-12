@@ -11,13 +11,9 @@ import {
   Trash, 
   Plus, 
   Box, 
-  ArrowRight, 
   CheckCircle, 
   Calendar, 
   WarningCircle,
-  Bank,
-  Coins,
-  Network
 } from 'iconoir-react';
 
 export const ProductionView: React.FC = () => {
@@ -31,11 +27,8 @@ export const ProductionView: React.FC = () => {
     hasPermission,
     requestAdminAuth,
     systemScope,
-    transferProduction,
-    isBackendConnected
   } = useERP();
 
-  const isOfficial = systemScope === 'official';
   const isCash = systemScope === 'cash';
   const isMerged = systemScope === 'merged';
 
@@ -49,10 +42,6 @@ export const ProductionView: React.FC = () => {
   const [supervisorName, setSupervisorName] = useState<string>(currentUser.name);
   const [remarks, setRemarks] = useState<string>('Quality inspection passed. Mold pressure & wall thickness verified.');
   const [date, setDate] = useState<string>(new Date().toISOString().split('T')[0]);
-  const [transferFromChannel, setTransferFromChannel] = useState<'OFFICIAL' | 'CASH'>('OFFICIAL');
-  const [transferQuantity, setTransferQuantity] = useState('');
-  const [transferMessage, setTransferMessage] = useState('');
-  const [isTransferring, setIsTransferring] = useState(false);
   const [isRecordingBatch, setIsRecordingBatch] = useState(false);
 
   // History Filter State
@@ -101,19 +90,6 @@ export const ProductionView: React.FC = () => {
       p.sku.toLowerCase().includes(productSearch.toLowerCase())
   );
 
-  const latestTransferBatch = useMemo(() => productionBatches
-    .filter(batch => String(batch.productId) === String(productId)
-      && String(batch.channel).toUpperCase() === transferFromChannel
-      && batch.quantityKg > 0)
-    .sort((a, b) => b.date.localeCompare(a.date)
-      || String(b.id).localeCompare(String(a.id), undefined, { numeric: true }))[0],
-  [productionBatches, productId, transferFromChannel]);
-
-  const transferToChannel = transferFromChannel === 'OFFICIAL' ? 'CASH' : 'OFFICIAL';
-  const transferSourceStock = Number(transferFromChannel === 'OFFICIAL'
-    ? selectedProduct?.official_stock
-    : selectedProduct?.cash_stock) || 0;
-
   const handleSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!hasPermission('record_production')) {
@@ -149,37 +125,6 @@ export const ProductionView: React.FC = () => {
       alert(error instanceof Error ? `Production batch was not recorded: ${error.message}` : 'Production batch was not recorded.');
     } finally {
       setIsRecordingBatch(false);
-    }
-  };
-
-  const handleTransferSubmit = async (e: React.FormEvent) => {
-    e.preventDefault();
-    setTransferMessage('');
-    const quantity = Number(transferQuantity);
-
-    if (!selectedProduct || !latestTransferBatch || !Number.isFinite(quantity) || quantity <= 0) {
-      setTransferMessage('Select a product with a positive latest production batch and enter a valid quantity.');
-      return;
-    }
-    if (quantity > latestTransferBatch.quantityKg || quantity > transferSourceStock) {
-      setTransferMessage('Quantity exceeds the latest batch or available donor stock.');
-      return;
-    }
-
-    setIsTransferring(true);
-    try {
-      await transferProduction({
-        productId: selectedProduct.id,
-        fromChannel: transferFromChannel,
-        toChannel: transferToChannel,
-        quantity,
-      });
-      setTransferQuantity('');
-      setTransferMessage(`${quantity.toLocaleString()} ${selectedProduct.unit} moved from ${transferFromChannel} to ${transferToChannel}.`);
-    } catch (error) {
-      setTransferMessage(error instanceof Error ? error.message : 'Production transfer failed.');
-    } finally {
-      setIsTransferring(false);
     }
   };
 
@@ -268,90 +213,14 @@ export const ProductionView: React.FC = () => {
       <div className="grid grid-cols-1 lg:grid-cols-12 gap-5 items-start">
         {/* Left Form Panel: Log Production Batch */}
         {isMerged ? (
-          <section className="lg:col-span-5 bg-white border border-[#c5c6cd] p-5 space-y-4 shadow-xs rounded">
+          <section className="lg:col-span-5 bg-white border border-[#c5c6cd] p-5 space-y-3 shadow-xs rounded">
             <div className="flex items-center gap-2 border-b border-[#c5c6cd] pb-2.5">
-              <Network className="w-5 h-5 text-[#091426]" />
-              <h2 className="text-sm font-bold text-[#091426] uppercase tracking-wider">Transfer Production Allocation</h2>
+              <Industry className="w-5 h-5 text-[#091426]" />
+              <h2 className="text-sm font-bold text-[#091426] uppercase tracking-wider">Shared Official Stock</h2>
             </div>
-
-            <form onSubmit={handleTransferSubmit} className="space-y-3.5 text-xs">
-              <div>
-                <label className="block font-bold text-slate-800 mb-1 uppercase tracking-wider text-[11px]">Product</label>
-                <select
-                  value={productId}
-                  onChange={(e) => setProductId(e.target.value)}
-                  required
-                  className="w-full border border-[#c5c6cd] p-2 text-xs rounded bg-white text-[#091426] font-bold"
-                >
-                  {products.map(product => (
-                    <option key={product.id} value={product.id}>{product.name} ({product.sku})</option>
-                  ))}
-                </select>
-              </div>
-
-              <div className="grid grid-cols-2 gap-3">
-                <div>
-                  <label className="block font-bold text-slate-800 mb-1 uppercase tracking-wider text-[11px]">Transfer From</label>
-                  <select
-                    value={transferFromChannel}
-                    onChange={(e) => setTransferFromChannel(e.target.value as 'OFFICIAL' | 'CASH')}
-                    className="w-full border border-[#c5c6cd] p-2 text-xs rounded bg-white text-[#091426] font-bold"
-                  >
-                    <option value="OFFICIAL">Official</option>
-                    <option value="CASH">Cash</option>
-                  </select>
-                </div>
-                <div>
-                  <label className="block font-bold text-slate-800 mb-1 uppercase tracking-wider text-[11px]">Transfer To</label>
-                  <div className="w-full border border-[#c5c6cd] p-2 text-xs rounded bg-slate-50 text-[#091426] font-bold flex items-center gap-2">
-                    <ArrowRight className="w-3.5 h-3.5 text-emerald-700" />
-                    {transferToChannel === 'OFFICIAL' ? 'Official' : 'Cash'}
-                  </div>
-                </div>
-              </div>
-
-              <div className="p-3 bg-slate-50 border border-[#c5c6cd] rounded space-y-1.5">
-                <div className="flex justify-between gap-3 text-[11px]">
-                  <span className="text-[#45474c]">Latest donor batch:</span>
-                  <span className="font-bold text-[#091426] text-right">{latestTransferBatch?.batchNo || 'None available'}</span>
-                </div>
-                <div className="flex justify-between gap-3 text-[11px]">
-                  <span className="text-[#45474c]">Batch quantity / current stock:</span>
-                  <span className="font-mono-data font-bold text-[#091426] text-right">
-                    {Number(latestTransferBatch?.quantityKg || 0).toLocaleString()} / {transferSourceStock.toLocaleString()} {selectedProduct?.unit || ''}
-                  </span>
-                </div>
-              </div>
-
-              <div>
-                <label className="block font-bold text-slate-800 mb-1 uppercase tracking-wider text-[11px]">Quantity to Reallocate</label>
-                <input
-                  type="number"
-                  min="0.01"
-                  step="0.01"
-                  max={Math.min(latestTransferBatch?.quantityKg || 0, transferSourceStock)}
-                  value={transferQuantity}
-                  onChange={(e) => setTransferQuantity(e.target.value)}
-                  required
-                  className="w-full border border-[#c5c6cd] p-2 text-xs rounded font-mono-data bg-white text-[#091426] font-bold"
-                />
-              </div>
-
-              {!isBackendConnected && (
-                <p className="text-amber-800 bg-amber-50 border border-amber-200 rounded p-2">A live backend connection is required to transfer production.</p>
-              )}
-              {transferMessage && (
-                <p role="status" className="text-sky-900 bg-sky-50 border border-sky-200 rounded p-2">{transferMessage}</p>
-              )}
-              <button
-                type="submit"
-                disabled={isTransferring || !isBackendConnected || !latestTransferBatch || !['admin', 'general_manager'].includes(currentUser.role)}
-                className="w-full py-2.5 text-xs font-bold text-white flex items-center justify-center gap-2 rounded uppercase tracking-wider bg-[#091426] hover:bg-[#122442] disabled:bg-slate-400 disabled:cursor-not-allowed"
-              >
-                <ArrowRight className="w-4 h-4 text-emerald-400" />
-                {isTransferring ? 'TRANSFERRING...' : 'REALLOCATE PRODUCTION'}
-              </button>
-            </form>
+            <p className="text-xs leading-relaxed text-slate-600">
+              Production and inventory now use one Official stock balance. Record production from the Official or Cash system; it will always be added to Official stock. Channel transfers are no longer needed.
+            </p>
           </section>
         ) : (
         <section className="lg:col-span-5 bg-white border border-[#c5c6cd] p-5 space-y-4 shadow-xs rounded">

@@ -10,18 +10,12 @@ use App\Models\AuditLog;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
-use Illuminate\Support\Str;
 
 class ProductionController extends Controller
 {
     public function index(Request $request): JsonResponse
     {
-        $channel = $request->attributes->get('channel', 'official');
         $query = ProductionBatch::with('product')->orderBy('date', 'desc')->orderBy('id', 'desc');
-
-        if ($channel !== 'merged') {
-            $query->where('channel', $channel);
-        }
 
         $limit = min(max($request->integer('limit', 1000), 1), 5000);
 
@@ -49,21 +43,15 @@ class ProductionController extends Controller
         if (isset($validated['channel']) && $validated['channel'] !== $channel) {
             return response()->json(['message' => 'Production can only be recorded in the active system.'], 403);
         }
-        $targetChannel = $channel;
+        $targetChannel = 'official';
 
         return DB::transaction(function () use ($validated, $targetChannel, $user) {
             $product = Product::lockForUpdate()->findOrFail($validated['product_id'])->canonicalProduct(true);
             $qty = (float) $validated['quantity'];
-            $batchNo = 'BATCH-' . strtoupper($targetChannel[0]) . '-' . date('Ymd') . '-' . substr(uniqid(), -4);
+            $batchNo = 'BATCH-O-' . date('Ymd') . '-' . substr(uniqid(), -4);
 
-            // Increment target stock
-            if ($targetChannel === 'official') {
-                $product->official_stock += $qty;
-                $newStock = $product->official_stock;
-            } else {
-                $product->cash_stock += $qty;
-                $newStock = $product->cash_stock;
-            }
+            $product->official_stock = round((float) $product->official_stock + $qty, 2);
+            $newStock = $product->official_stock;
             $product->save();
 
             $batch = ProductionBatch::create([
@@ -79,7 +67,7 @@ class ProductionController extends Controller
             ]);
 
             InventoryRecord::create([
-                'channel' => $targetChannel,
+                'channel' => 'official',
                 'product_id' => $product->id,
                 'type' => 'PRODUCTION_RECEIPT',
                 'quantity_change' => $qty,
@@ -90,105 +78,61 @@ class ProductionController extends Controller
             ]);
 
             return response()->json([
-                'message' => "Production batch {$batchNo} recorded into " . ucfirst($targetChannel) . " stock.",
+                'message' => "Production batch {$batchNo} recorded into Official stock.",
                 'batch' => $batch,
             ], 201);
         });
     }
 
-    public function transfer(Request $request): JsonResponse
+    public function destroy(Request $request, int $id): JsonResponse
     {
-        $validated = $request->validate([
-            'product_id' => 'required|exists:products,id',
-            'from_channel' => 'required|in:official,cash',
-            'to_channel' => 'required|in:official,cash|different:from_channel',
-            'quantity' => 'required|numeric|gt:0|decimal:0,2',
-        ]);
-
-        return DB::transaction(function () use ($validated, $request) {
-            $product = Product::lockForUpdate()->findOrFail($validated['product_id'])->canonicalProduct(true);
-            $fromChannel = $validated['from_channel'];
-            $toChannel = $validated['to_channel'];
-            $quantity = round((float) $validated['quantity'], 2);
-            $sourceBatch = ProductionBatch::where('product_id', $product->id)
-                ->where('channel', $fromChannel)
-                ->where('quantity_kg', '>', 0)
-                ->orderByDesc('date')
-                ->orderByDesc('id')
+        return DB::transaction(function () use ($request, $id) {
+            $batch = ProductionBatch::query()->lockForUpdate()->findOrFail($id);
+            $product = Product::query()
                 ->lockForUpdate()
-                ->first();
+                ->findOrFail($batch->product_id)
+                ->canonicalProduct(true);
+            $quantity = (float) $batch->quantity_kg;
 
-            if (!$sourceBatch) {
-                return response()->json(['message' => 'No production batch is available to transfer from.'], 422);
-            }
-
-            $sourceStockField = $fromChannel . '_stock';
-            $targetStockField = $toChannel . '_stock';
-            $availableStock = (float) $product->{$sourceStockField};
-            if ($quantity > (float) $sourceBatch->quantity_kg || $quantity > $availableStock) {
-                return response()->json([
-                    'message' => 'Transfer quantity exceeds the latest batch quantity or available stock.',
-                ], 422);
-            }
-
-            $sourceBatch->quantity_kg = round((float) $sourceBatch->quantity_kg - $quantity, 2);
-            $sourceBatch->save();
-
-            $receiverBatch = ProductionBatch::where('product_id', $product->id)
-                ->where('channel', $toChannel)
-                ->whereDate('date', $sourceBatch->date)
-                ->orderByDesc('date')
-                ->orderByDesc('id')
-                ->lockForUpdate()
-                ->first();
-
-            if ($receiverBatch) {
-                $receiverQuantity = (float) $receiverBatch->quantity_kg;
-                $newReceiverQuantity = round($receiverQuantity + $quantity, 2);
-                $receiverBatch->cost_per_unit_naira = $newReceiverQuantity > 0
-                    ? round((($receiverQuantity * (float) $receiverBatch->cost_per_unit_naira)
-                        + ($quantity * (float) $sourceBatch->cost_per_unit_naira)) / $newReceiverQuantity, 2)
-                    : 0;
-                $receiverBatch->quantity_kg = $newReceiverQuantity;
-                $receiverBatch->save();
-            } else {
-                $receiverBatch = ProductionBatch::create([
-                    'channel' => $toChannel,
-                    'batch_no' => 'BATCH-' . strtoupper($toChannel[0]) . '-' . now()->format('Ymd') . '-' . Str::upper(Str::random(6)),
-                    'product_id' => $product->id,
-                    'quantity_kg' => $quantity,
-                    'cost_per_unit_naira' => $sourceBatch->cost_per_unit_naira,
-                    'supervisor_name' => $sourceBatch->supervisor_name,
-                    'supervisor_id' => $sourceBatch->supervisor_id,
-                    'remarks' => "Reallocated from {$sourceBatch->batch_no}.",
-                    'date' => $sourceBatch->date,
-                ]);
-            }
-
-            $product->{$sourceStockField} = round($availableStock - $quantity, 2);
-            $product->{$targetStockField} = round((float) $product->{$targetStockField} + $quantity, 2);
+            $product->official_stock = round((float) $product->official_stock - $quantity, 2);
+            $product->cash_stock = 0;
             $product->save();
 
-            $user = $request->user();
+            InventoryRecord::create([
+                'channel' => 'official',
+                'product_id' => $product->id,
+                'type' => 'PRODUCTION_REVERSAL',
+                'quantity_change' => -$quantity,
+                'quantity_after' => $product->official_stock,
+                'reason' => "Deleted production batch: {$batch->batch_no}",
+                'recorded_by_user_id' => $request->user()?->id,
+                'recorded_by_name' => $request->user()?->name ?? 'Admin',
+            ]);
+
             AuditLog::create([
-                'channel' => 'merged',
-                'user_id' => $user?->id,
-                'username' => $user?->name ?? 'Admin',
-                'action' => 'PRODUCTION_TRANSFER',
+                'channel' => 'official',
+                'user_id' => $request->user()?->id,
+                'username' => $request->user()?->name ?? 'Admin',
+                'action' => 'DELETE_PRODUCTION',
                 'module' => 'PRODUCTION',
-                'description' => "Reallocated {$quantity} {$product->unit} of {$product->name} from "
-                    . strtoupper($fromChannel) . " batch {$sourceBatch->batch_no} to "
-                    . strtoupper($toChannel) . " batch {$receiverBatch->batch_no}.",
+                'description' => "Deleted batch {$batch->batch_no} for {$product->name}; {$quantity} units were removed from Official stock.",
                 'ip_address' => $request->ip(),
                 'user_agent' => $request->userAgent(),
             ]);
 
+            $batch->delete();
+
             return response()->json([
-                'message' => 'Production allocation transferred successfully.',
+                'message' => 'Production batch deleted and Official stock adjusted.',
                 'product' => $product->fresh(),
-                'source_batch' => $sourceBatch->fresh(),
-                'receiver_batch' => $receiverBatch->fresh(),
             ]);
         });
+    }
+
+    public function transfer(Request $request): JsonResponse
+    {
+        return response()->json([
+            'message' => 'Production is held in shared Official stock; channel transfers are no longer available.',
+        ], 422);
     }
 }

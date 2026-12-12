@@ -8,6 +8,7 @@ use App\Models\Product;
 use App\Models\Customer;
 use App\Models\SystemSetting;
 use App\Models\Transaction;
+use App\Models\ProductionBatch;
 use Illuminate\Foundation\Testing\RefreshDatabase;
 
 class DualSystemEngineTest extends TestCase
@@ -39,7 +40,7 @@ class DualSystemEngineTest extends TestCase
                 'name' => 'Dual Test Basin',
                 'category' => 'Test',
                 'official_stock' => 100,
-                'cash_stock' => 50,
+                'cash_stock' => 0,
                 'official_price' => 1200,
                 'cash_price' => 1100,
                 'cost_price' => 800,
@@ -120,6 +121,15 @@ class DualSystemEngineTest extends TestCase
     {
         $initOfficial = (float) $this->testProduct->fresh()->official_stock;
         $initCash = (float) $this->testProduct->fresh()->cash_stock;
+        $batch = ProductionBatch::create([
+            'channel' => 'official',
+            'batch_no' => 'OFFICIAL-SALE-BATCH',
+            'product_id' => $this->testProduct->id,
+            'quantity_kg' => 20,
+            'cost_per_unit_naira' => 0,
+            'supervisor_name' => 'Test Supervisor',
+            'date' => now()->toDateString(),
+        ]);
 
         $response = $this->actingAs($this->adminUser)->postJson('/api/official/transactions', [
             'customer_id' => $this->testCustomer->id,
@@ -145,16 +155,35 @@ class DualSystemEngineTest extends TestCase
 
         $fresh = $this->testProduct->fresh();
         $this->assertEquals($initOfficial - 2, (float) $fresh->official_stock);
-        $this->assertEquals($initCash, (float) $fresh->cash_stock); // Cash stock unchanged!
+        $this->assertEquals($initCash, (float) $fresh->cash_stock);
+        $this->assertSame(20.0, (float) $batch->fresh()->quantity_kg);
     }
 
     /**
-     * Test 4: Cash sale deducts ONLY cash stock and generates CSH- receipt.
+     * Test 4: Cash sales use shared Official stock and consume production batches newest first.
      */
-    public function test_cash_sale_deducts_only_cash_stock(): void
+    public function test_cash_sale_deducts_official_stock_and_production_batches_newest_first(): void
     {
         $initOfficial = (float) $this->testProduct->fresh()->official_stock;
         $initCash = (float) $this->testProduct->fresh()->cash_stock;
+        $olderBatch = ProductionBatch::create([
+            'channel' => 'official',
+            'batch_no' => 'CASH-SALE-OLDER',
+            'product_id' => $this->testProduct->id,
+            'quantity_kg' => 5,
+            'cost_per_unit_naira' => 0,
+            'supervisor_name' => 'Test Supervisor',
+            'date' => now()->subDay()->toDateString(),
+        ]);
+        $newestBatch = ProductionBatch::create([
+            'channel' => 'official',
+            'batch_no' => 'CASH-SALE-NEWEST',
+            'product_id' => $this->testProduct->id,
+            'quantity_kg' => 2,
+            'cost_per_unit_naira' => 0,
+            'supervisor_name' => 'Test Supervisor',
+            'date' => now()->toDateString(),
+        ]);
 
         $response = $this->actingAs($this->adminUser)->postJson('/api/cash/transactions', [
             'customer_id' => $this->testCustomer->id,
@@ -178,8 +207,17 @@ class DualSystemEngineTest extends TestCase
         $this->assertStringStartsWith('CSH-', $receiptNo);
 
         $fresh = $this->testProduct->fresh();
-        $this->assertEquals($initCash - 3, (float) $fresh->cash_stock);
-        $this->assertEquals($initOfficial, (float) $fresh->official_stock); // Official stock unchanged!
+        $this->assertEquals($initOfficial - 3, (float) $fresh->official_stock);
+        $this->assertEquals($initCash, (float) $fresh->cash_stock);
+        $this->assertSame(0.0, (float) $newestBatch->fresh()->quantity_kg);
+        $this->assertSame(4.0, (float) $olderBatch->fresh()->quantity_kg);
+        $this->assertDatabaseHas('inventory_records', [
+            'product_id' => $this->testProduct->id,
+            'channel' => 'official',
+            'quantity_change' => -3,
+            'quantity_after' => $initOfficial - 3,
+            'reason' => "CASH POS Sale: {$receiptNo}",
+        ]);
     }
 
     /**
@@ -311,7 +349,7 @@ class DualSystemEngineTest extends TestCase
             ->assertJsonPath('parent_product_id', $parent->id);
 
         $this->assertEquals(8, (float) $cover->fresh()->official_stock);
-        $this->assertEquals(2, (float) $cover->fresh()->cash_stock);
+        $this->assertEquals(0, (float) $cover->fresh()->cash_stock);
         $this->assertDatabaseHas('inventory_records', [
             'product_id' => $cover->id,
             'channel' => 'official',

@@ -28,9 +28,7 @@ export const ProductsView: React.FC = () => {
   const isMerged = systemScope === 'merged';
 
   const getProductStock = (p: Product) => {
-    if (isOfficial) return Number(p.official_stock !== undefined ? p.official_stock : p.stockQuantity) || 0;
-    if (isCash) return Number(p.cash_stock !== undefined ? p.cash_stock : 0) || 0;
-    return Number(p.total_stock) || ((Number(p.official_stock) || 0) + (Number(p.cash_stock) || 0));
+    return Number(p.official_stock !== undefined ? p.official_stock : p.stockQuantity) || 0;
   };
 
   const getProductPrice = (p: Product) => {
@@ -81,8 +79,6 @@ export const ProductsView: React.FC = () => {
   const [newUnitPrice, setNewUnitPrice] = useState<number | string>(3500);
   const [newCostPerUnit, setNewCostPerUnit] = useState<number | string>('');
   const [newStockQuantity, setNewStockQuantity] = useState<number>(500);
-  const [newOfficialStock, setNewOfficialStock] = useState<number>(0);
-  const [newCashStock, setNewCashStock] = useState<number>(0);
   const [newReorderPoint, setNewReorderPoint] = useState<number>(100);
   const [newLocation, setNewLocation] = useState('Finished Goods Bay A');
   const [newIsCover, setNewIsCover] = useState(false);
@@ -242,8 +238,6 @@ export const ProductsView: React.FC = () => {
     setNewUnitPrice(0);
     setNewCostPerUnit('');
     setNewStockQuantity(500);
-    setNewOfficialStock(0);
-    setNewCashStock(0);
     setNewReorderPoint(100);
     setNewLocation('Finished Goods Bay A');
     setNewIsCover(false);
@@ -273,11 +267,9 @@ export const ProductsView: React.FC = () => {
       unit: newUnit,
       unitPrice: Number(newUnitPrice) || 0,
       costPerUnit: Number(newCostPerUnit) || 0,
-      stockQuantity: isMerged
-        ? (Number(newOfficialStock) || 0) + (Number(newCashStock) || 0)
-        : Number(newStockQuantity) || 0,
-      official_stock: isMerged ? Number(newOfficialStock) || 0 : (isOfficial ? Number(newStockQuantity) || 0 : 0),
-      cash_stock: isMerged ? Number(newCashStock) || 0 : (isCash ? Number(newStockQuantity) || 0 : 0),
+      stockQuantity: Number(newStockQuantity) || 0,
+      official_stock: Number(newStockQuantity) || 0,
+      cash_stock: 0,
       reorderPoint: Number(newReorderPoint) || 100,
       location: newLocation.trim() || 'Finished Goods Bay A',
       is_cover: newIsCover,
@@ -301,18 +293,8 @@ export const ProductsView: React.FC = () => {
         stockQuantity: Number(editingProduct.stockQuantity) || 0,
         reorderPoint: Number(editingProduct.reorderPoint) || 0
       };
-      if (isMerged) {
-        sanitized = {
-          ...sanitized,
-          official_stock: Number(editingProduct.official_stock) || 0,
-          cash_stock: Number(editingProduct.cash_stock) || 0,
-          stockQuantity: (Number(editingProduct.official_stock) || 0) + (Number(editingProduct.cash_stock) || 0),
-        };
-      } else if (isOfficial) {
-        sanitized.official_stock = sanitized.stockQuantity;
-      } else {
-        sanitized.cash_stock = sanitized.stockQuantity;
-      }
+      sanitized.official_stock = sanitized.stockQuantity;
+      sanitized.cash_stock = 0;
       try {
         const result = await updateProduct(sanitized);
         setEditingProduct(null);
@@ -442,7 +424,7 @@ export const ProductsView: React.FC = () => {
                 <div>
                   <p className="text-xs font-bold text-slate-900">{group[0].name} <span className="font-normal text-slate-500">({group.length} products)</span></p>
                   <p className="mt-1 text-[11px] text-slate-600">
-                    {group.map(product => `${product.sku} — Official ${Number(product.official_stock) || 0}, Cash ${Number(product.cash_stock) || 0}`).join(' | ')}
+                    {group.map(product => `${product.sku} — Official stock ${Number(product.official_stock) || 0}`).join(' | ')}
                   </p>
                 </div>
                 <button
@@ -530,20 +512,14 @@ export const ProductsView: React.FC = () => {
                   <>
                     <th className="p-3 border-r border-[#c5c6cd] text-right text-blue-900">Official Price (₦)</th>
                     <th className="p-3 border-r border-[#c5c6cd] text-right text-emerald-800">Cash Price (₦)</th>
-                    <th className="p-3 border-r border-[#c5c6cd] text-right text-blue-900">Official Stock</th>
-                    <th className="p-3 border-r border-[#c5c6cd] text-right text-emerald-800">Cash Stock</th>
-                    <th className="p-3 border-r border-[#c5c6cd] text-right font-black">Total Stock</th>
+                    <th className="p-3 border-r border-[#c5c6cd] text-right font-black">Official Stock</th>
                   </>
                 ) : (
                   <>
                     <th className="p-3 border-r border-[#c5c6cd] text-right">Unit Price (₦)</th>
                     <th className="p-3 border-r border-[#c5c6cd] text-right">Cost Price (₦)</th>
                     {isAdmin ? (
-                      <>
-                        <th className="p-3 border-r border-[#c5c6cd] text-right text-blue-900">Official Stock</th>
-                        <th className="p-3 border-r border-[#c5c6cd] text-right text-emerald-800">Cash Stock</th>
-                        <th className="p-3 border-r border-[#c5c6cd] text-right font-black">Total Stock</th>
-                      </>
+                      <th className="p-3 border-r border-[#c5c6cd] text-right text-blue-900">Official Stock</th>
                     ) : (
                       <th className="p-3 border-r border-[#c5c6cd] text-right">Available Stock</th>
                     )}
@@ -557,7 +533,7 @@ export const ProductsView: React.FC = () => {
             <tbody className="divide-y divide-[#c5c6cd]/50">
               {filteredProducts.length === 0 ? (
                 <tr>
-                  <td colSpan={(isMerged || isAdmin ? 10 : 8) + (isAdmin ? 1 : 0)} className="p-10 text-center text-slate-500 italic space-y-2">
+                  <td colSpan={isAdmin ? 9 : 8} className="p-10 text-center text-slate-500 italic space-y-2">
                     <Package className="w-8 h-8 text-slate-300 mx-auto" />
                     <p className="font-bold">No product items found in catalog matching your filters.</p>
                     <p className="text-xs text-slate-400">Try clearing your search query or add a new product item.</p>
@@ -607,12 +583,6 @@ export const ProductsView: React.FC = () => {
                             ₦{Number(p.cash_price ?? p.unitPrice ?? 0).toLocaleString('en-NG', { minimumFractionDigits: 2 })}
                           </td>
                           <td className="p-3 border-r border-[#c5c6cd]/50 text-right font-mono-data font-semibold text-blue-900">
-                            {(p.official_stock ?? p.stockQuantity).toLocaleString()} {p.unit}
-                          </td>
-                          <td className="p-3 border-r border-[#c5c6cd]/50 text-right font-mono-data font-semibold text-emerald-800">
-                            {(p.cash_stock ?? 0).toLocaleString()} {p.unit}
-                          </td>
-                          <td className="p-3 border-r border-[#c5c6cd]/50 text-right font-mono-data font-bold text-slate-900">
                             {currentStockVal.toLocaleString()} {p.unit}
                           </td>
                         </>
@@ -631,17 +601,9 @@ export const ProductsView: React.FC = () => {
                             ₦{(p.costPerUnit || 0).toLocaleString('en-NG', { minimumFractionDigits: 2 })}
                           </td>
                           {isAdmin ? (
-                            <>
-                              <td className="border-r border-[#c5c6cd]/50 p-3 text-right font-mono-data font-semibold text-blue-900">
-                                {(Number(p.official_stock ?? (isOfficial ? p.stockQuantity : 0)) || 0).toLocaleString()} {p.unit}
-                              </td>
-                              <td className="border-r border-[#c5c6cd]/50 p-3 text-right font-mono-data font-semibold text-emerald-800">
-                                {(Number(p.cash_stock ?? (isCash ? p.stockQuantity : 0)) || 0).toLocaleString()} {p.unit}
-                              </td>
-                              <td className="border-r border-[#c5c6cd]/50 p-3 text-right font-mono-data font-black text-slate-900">
-                                {((Number(p.official_stock ?? (isOfficial ? p.stockQuantity : 0)) || 0) + (Number(p.cash_stock ?? (isCash ? p.stockQuantity : 0)) || 0)).toLocaleString()} {p.unit}
-                              </td>
-                            </>
+                            <td className="border-r border-[#c5c6cd]/50 p-3 text-right font-mono-data font-semibold text-blue-900">
+                              {currentStockVal.toLocaleString()} {p.unit}
+                            </td>
                           ) : (
                             <td className="p-3 border-r border-[#c5c6cd]/50 text-right font-mono-data">
                               <span className={`px-2 py-0.5 rounded font-black text-xs inline-block ${
@@ -709,8 +671,8 @@ export const ProductsView: React.FC = () => {
                                 ...p,
                                 costPerUnit: (p.costPerUnit && p.costPerUnit !== 0) ? p.costPerUnit : '',
                                 unitPrice: (p.unitPrice && p.unitPrice !== 0) ? p.unitPrice : '',
-                                official_stock: p.official_stock ?? (systemScope === 'official' ? p.stockQuantity : 0),
-                                cash_stock: p.cash_stock ?? (systemScope === 'cash' ? p.stockQuantity : 0),
+                                official_stock: p.official_stock ?? p.stockQuantity,
+                                cash_stock: 0,
                               })}
                               className="px-2 py-1 bg-[#091426] text-white rounded text-[11px] font-bold flex items-center gap-1 hover:opacity-90 transition-opacity"
                               title="Edit product details, including cover-parent settings"
@@ -765,7 +727,7 @@ export const ProductsView: React.FC = () => {
             {isAdmin && filteredProducts.length > 0 && (
               <tfoot className="border-t-2 border-slate-400 bg-slate-100 font-bold text-slate-900">
                 <tr>
-                  <td colSpan={isMerged || isAdmin ? 8 : 6} className="p-3 text-right uppercase tracking-wide">
+                  <td colSpan={6} className="p-3 text-right uppercase tracking-wide">
                     Cumulative stock value (selling price)
                   </td>
                   <td className="p-3 text-right font-mono-data text-indigo-900">
@@ -908,7 +870,7 @@ export const ProductsView: React.FC = () => {
                 <p className="text-[10px] text-slate-500 mt-1">Selling price is set dynamically during sales dispatch / invoice creation.</p>
               </div>
 
-              <div className={`grid ${isMerged ? 'grid-cols-4' : 'grid-cols-3'} gap-3`}>
+              <div className="grid grid-cols-3 gap-3">
                 <div>
                   <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
                     Selling Unit
@@ -927,41 +889,16 @@ export const ProductsView: React.FC = () => {
                   </select>
                 </div>
 
-                {isMerged ? (
-                  <>
-                    <div>
-                      <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">Official Initial Stock</label>
-                      <input
-                        type="number"
-                        step="any"
-                        value={newOfficialStock}
-                        onChange={event => setNewOfficialStock(Number(event.target.value) || 0)}
-                        className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-white text-[#091426]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">Cash Initial Stock</label>
-                      <input
-                        type="number"
-                        step="any"
-                        value={newCashStock}
-                        onChange={event => setNewCashStock(Number(event.target.value) || 0)}
-                        className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-white text-[#091426]"
-                      />
-                    </div>
-                  </>
-                ) : (
-                  <div>
-                    <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">Initial Stock</label>
-                    <input
-                      type="number"
-                      step="any"
-                      value={newStockQuantity}
-                      onChange={(e) => setNewStockQuantity(parseFloat(e.target.value) || 0)}
-                      className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-white text-[#091426]"
-                    />
-                  </div>
-                )}
+                <div>
+                  <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">Initial Official Stock</label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={newStockQuantity}
+                    onChange={(e) => setNewStockQuantity(parseFloat(e.target.value) || 0)}
+                    className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-white text-[#091426]"
+                  />
+                </div>
 
                 <div>
                   <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
@@ -1138,51 +1075,27 @@ export const ProductsView: React.FC = () => {
                   </select>
                 </div>
 
-                {isMerged ? (
-                  <>
-                    <div>
-                      <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">Official Stock</label>
-                      <input
-                        type="number"
-                        step="any"
-                        value={editingProduct.official_stock ?? 0}
-                        onChange={event => setEditingProduct({ ...editingProduct, official_stock: Number(event.target.value) || 0 })}
-                        className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-white text-[#091426]"
-                      />
-                    </div>
-                    <div>
-                      <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">Cash Stock</label>
-                      <input
-                        type="number"
-                        step="any"
-                        value={editingProduct.cash_stock ?? 0}
-                        onChange={event => setEditingProduct({ ...editingProduct, cash_stock: Number(event.target.value) || 0 })}
-                        className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-white text-[#091426]"
-                      />
-                    </div>
-                  </>
-                ) : (
-                  <div>
-                    <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
-                      Current Stock
-                    </label>
-                    <input
-                      type="number"
-                      step="any"
-                      value={editingProduct.stockQuantity ?? 0}
-                      onChange={event => {
-                        const stockQuantity = Number(event.target.value) || 0;
-                        setEditingProduct({
-                          ...editingProduct,
-                          stockQuantity,
-                          ...(isOfficial ? { official_stock: stockQuantity } : { cash_stock: stockQuantity }),
-                        });
-                      }}
-                      className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-white text-[#091426]"
-                    />
-                    <p className="mt-1 text-[10px] text-slate-500">Updates this system’s stock and records an adjustment.</p>
-                  </div>
-                )}
+                <div>
+                  <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">
+                    Official Stock
+                  </label>
+                  <input
+                    type="number"
+                    step="any"
+                    value={editingProduct.stockQuantity ?? 0}
+                    onChange={event => {
+                      const stockQuantity = Number(event.target.value) || 0;
+                      setEditingProduct({
+                        ...editingProduct,
+                        stockQuantity,
+                        official_stock: stockQuantity,
+                        cash_stock: 0,
+                      });
+                    }}
+                    className="w-full border border-[#c5c6cd] p-2 text-xs font-mono-data rounded bg-white text-[#091426]"
+                  />
+                  <p className="mt-1 text-[10px] text-slate-500">Updates shared Official stock and records an adjustment.</p>
+                </div>
 
                 <div>
                   <label className="block font-bold text-[#45474c] mb-1 uppercase tracking-wider text-[11px]">

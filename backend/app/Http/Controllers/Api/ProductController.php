@@ -33,16 +33,12 @@ class ProductController extends Controller
 
         $products = $query->get()->map(function ($p) use ($channel) {
             $arr = $p->toArray();
-            if ($channel === 'official') {
-                $arr['unit_price'] = (float) $p->official_price;
-                $arr['stock_qty'] = (float) $p->official_stock;
-            } elseif ($channel === 'cash') {
+            if ($channel === 'cash') {
                 $arr['unit_price'] = (float) $p->cash_price;
-                $arr['stock_qty'] = (float) $p->cash_stock;
             } else {
                 $arr['unit_price'] = (float) $p->official_price;
-                $arr['stock_qty'] = (float) ($p->official_stock + $p->cash_stock);
             }
+            $arr['stock_qty'] = (float) $p->official_stock;
             return $arr;
         });
 
@@ -89,6 +85,10 @@ class ProductController extends Controller
         $price = $channel === 'cash'
             ? ($validated['cash_price'] ?? $validated['official_price'])
             : ($validated['official_price'] ?? $validated['cash_price']);
+        $initialStock = round(
+            (float) ($validated['official_stock'] ?? 0) + (float) ($validated['cash_stock'] ?? 0),
+            2
+        );
 
         $product = Product::create([
             'sku' => $validated['sku'],
@@ -99,8 +99,8 @@ class ProductController extends Controller
             'official_price' => $price,
             'cash_price' => $price,
             'cost_price' => $validated['cost_price'] ?? 0,
-            'official_stock' => $validated['official_stock'] ?? 0,
-            'cash_stock' => $validated['cash_stock'] ?? 0,
+            'official_stock' => $initialStock,
+            'cash_stock' => 0,
             'is_cover' => $isCover,
             'parent_product_id' => $isCover ? $parent->id : null,
             'is_active' => true,
@@ -162,11 +162,12 @@ class ProductController extends Controller
             $validated['cash_price'] = $price;
         }
 
-        $channel = $request->attributes->get('channel', 'official');
-        if ($channel === 'official') {
-            unset($validated['cash_stock']);
-        } elseif ($channel === 'cash') {
-            unset($validated['official_stock']);
+        if (array_key_exists('official_stock', $validated) || array_key_exists('cash_stock', $validated)) {
+            $validated['official_stock'] = round(
+                (float) ($validated['official_stock'] ?? 0) + (float) ($validated['cash_stock'] ?? 0),
+                2
+            );
+            $validated['cash_stock'] = 0;
         }
 
         $user = $request->user();
@@ -174,31 +175,24 @@ class ProductController extends Controller
             $product = Product::query()->lockForUpdate()->findOrFail($product->id);
             $stockBefore = [
                 'official_stock' => (float) $product->official_stock,
-                'cash_stock' => (float) $product->cash_stock,
             ];
             $product->update($validated);
 
-            foreach (['official_stock' => 'official', 'cash_stock' => 'cash'] as $field => $stockChannel) {
-                if (!array_key_exists($field, $validated)) {
-                    continue;
+            if (array_key_exists('official_stock', $validated)) {
+                $stockAfter = (float) $product->official_stock;
+                $quantityChange = $stockAfter - $stockBefore['official_stock'];
+                if ($quantityChange !== 0.0) {
+                    InventoryRecord::create([
+                        'channel' => 'official',
+                        'product_id' => $product->id,
+                        'type' => 'ADJUSTMENT',
+                        'quantity_change' => $quantityChange,
+                        'quantity_after' => $stockAfter,
+                        'reason' => 'Stock quantity updated from product editor',
+                        'recorded_by_user_id' => $user?->id,
+                        'recorded_by_name' => $user?->name ?? 'System',
+                    ]);
                 }
-
-                $stockAfter = (float) $product->{$field};
-                $quantityChange = $stockAfter - $stockBefore[$field];
-                if ($quantityChange === 0.0) {
-                    continue;
-                }
-
-                \App\Models\InventoryRecord::create([
-                    'channel' => $stockChannel,
-                    'product_id' => $product->id,
-                    'type' => 'ADJUSTMENT',
-                    'quantity_change' => $quantityChange,
-                    'quantity_after' => $stockAfter,
-                    'reason' => 'Stock quantity updated from product editor',
-                    'recorded_by_user_id' => $user?->id,
-                    'recorded_by_name' => $user?->name ?? 'System',
-                ]);
             }
 
         });

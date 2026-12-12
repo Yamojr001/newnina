@@ -71,6 +71,8 @@ Route::middleware(['auth:sanctum'])->group(function () {
         // Production Batches
         Route::get('/production', [ProductionController::class, 'index']);
         Route::post('/production', [ProductionController::class, 'recordBatch']);
+        Route::delete('/production/{id}', [ProductionController::class, 'destroy'])
+            ->middleware('role:admin|general_manager');
 
         // Customers & Ledgers
         Route::get('/customers', [CustomerController::class, 'index']);

@@ -450,14 +450,7 @@ export const ReportsView: React.FC = () => {
         : 0;
       const sold = directSold + coverUsedWithParent;
       const moneyEarned = revenueInPeriod.get(pIdStr) || 0;
-      let available = Number(p.stockQuantity) || 0;
-      if (isOfficial) {
-        available = Number(p.official_stock !== undefined ? p.official_stock : p.stockQuantity) || 0;
-      } else if (isCash) {
-        available = Number(p.cash_stock !== undefined ? p.cash_stock : 0) || 0;
-      } else if (isMerged) {
-        available = Number(p.total_stock) || ((Number(p.official_stock) || 0) + (Number(p.cash_stock) || 0));
-      }
+      const available = Number(p.official_stock !== undefined ? p.official_stock : p.stockQuantity) || 0;
       const netMovement = produced - sold;
       const opening = available - netMovement;
       const minStock = Number(p.reorderPoint) || 100;
