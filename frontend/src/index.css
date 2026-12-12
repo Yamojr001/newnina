@@ -149,6 +149,16 @@ body {
     overflow: visible !important;
   }
 
+  .print-container th.audit-col-remaining,
+  .print-container td.audit-col-remaining {
+    padding-right: 24px !important;
+  }
+
+  .print-container th.audit-col-money,
+  .print-container td.audit-col-money {
+    padding-left: 24px !important;
+  }
+
   @page {
     size: A4 portrait;
     margin: 8mm;

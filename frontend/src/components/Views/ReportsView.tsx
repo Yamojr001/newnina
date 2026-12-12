@@ -1554,16 +1554,16 @@ export const ReportsView: React.FC = () => {
                         <th className="p-3 text-right text-amber-800 no-print print:hidden">Sold (Cash)</th>
                         <th className="p-3 text-right text-sky-800 no-print print:hidden">Sold (Official)</th>
                         <th className="p-3 text-right text-rose-800">Total Sold</th>
-                        <th className="p-3 pr-8 text-right font-black text-emerald-700">Remaining</th>
+                        <th className="p-3 pr-8 audit-col-remaining text-right font-black text-emerald-700">Remaining</th>
                       </>
                     ) : (
                       <>
-                        <th className="p-3 pr-8 text-right font-black text-emerald-700">Remaining</th>
+                        <th className="p-3 pr-8 audit-col-remaining text-right font-black text-emerald-700">Remaining</th>
                         <th className="p-3 text-right text-emerald-800">Produced</th>
                         <th className="p-3 text-right text-rose-800">Sold / Used</th>
                       </>
                     )}
-                    <th className="p-3 pl-8 text-right font-black text-sky-900">
+                    <th className="p-3 pl-8 audit-col-money text-right font-black text-sky-900">
                       Money Earned
                     </th>
                     <th className="p-3 text-center no-print">Status</th>
@@ -1611,7 +1611,7 @@ export const ReportsView: React.FC = () => {
                             <td className="p-3 text-right font-bold text-[#ba1a1a]">
                               {row.sold.toLocaleString()}
                             </td>
-                            <td className="p-3 pr-8 text-right font-black text-sm bg-emerald-50/30">
+                            <td className="p-3 pr-8 audit-col-remaining text-right font-black text-sm bg-emerald-50/30">
                               {row.available < 0 ? (
                                 <span className="text-rose-700">-{Math.abs(row.available).toLocaleString()}</span>
                               ) : (
@@ -1621,7 +1621,7 @@ export const ReportsView: React.FC = () => {
                           </>
                         ) : (
                           <>
-                            <td className="p-3 pr-8 text-right font-black text-sm bg-emerald-50/30">
+                            <td className="p-3 pr-8 audit-col-remaining text-right font-black text-sm bg-emerald-50/30">
                               {row.available < 0 ? (
                                 <span className="text-rose-700">-{Math.abs(row.available).toLocaleString()}</span>
                               ) : (
@@ -1636,7 +1636,7 @@ export const ReportsView: React.FC = () => {
                             </td>
                           </>
                         )}
-                        <td className="p-3 pl-8 text-right font-black text-sm text-[#091426] bg-emerald-50/40">
+                        <td className="p-3 pl-8 audit-col-money text-right font-black text-sm text-[#091426] bg-emerald-50/40">
                           ₦{row.moneyEarned.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                         </td>
                         <td className="p-3 text-center font-sans no-print">
@@ -1679,13 +1679,13 @@ export const ReportsView: React.FC = () => {
                         <td className="p-3 text-right text-rose-800">
                           -{totalStockSold.toLocaleString()}
                         </td>
-                        <td className="p-3 pr-8 text-right font-black text-base text-emerald-700">
+                        <td className="p-3 pr-8 audit-col-remaining text-right font-black text-base text-emerald-700">
                           {totalStockAvailable.toLocaleString()}
                         </td>
                       </>
                     ) : (
                       <>
-                        <td className="p-3 pr-8 text-right font-black text-base text-emerald-700">
+                        <td className="p-3 pr-8 audit-col-remaining text-right font-black text-base text-emerald-700">
                           {totalStockAvailable.toLocaleString()}
                         </td>
                         <td className="p-3 text-right font-black text-base text-emerald-900">
@@ -1696,7 +1696,7 @@ export const ReportsView: React.FC = () => {
                         </td>
                       </>
                     )}
-                    <td className="p-3 pl-8 text-right font-black text-base text-emerald-900">
+                    <td className="p-3 pl-8 audit-col-money text-right font-black text-base text-emerald-900">
                       ₦{totalStockMoneyEarned.toLocaleString('en-US', { minimumFractionDigits: 2, maximumFractionDigits: 2 })}
                     </td>
                     <td className="no-print"></td>
