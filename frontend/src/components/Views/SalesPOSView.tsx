@@ -329,18 +329,8 @@ export const SalesPOSView: React.FC = () => {
   };
 
   const handleInitiateEdit = (sale: Transaction) => {
-    const isSubmitted = sale.submissionStatus === 'SUBMITTED';
-
-    if (!isSubmitted) {
-      // If it's not submitted, it can be edited directly without a PIN
-      setEditingSale(sale);
-    } else {
-      // When submitted, editing requires the Admin authorization PIN or password
-      setPendingSaleToEdit(sale);
-      setAuthPinInput(currentUser.role === 'admin' ? adminEditPinSettings.pin : '');
-      setAuthPinError('');
-      setShowAuthPinModal(true);
-    }
+    // Open EditSaleModal directly — Admin saves immediately; non-admins enter Admin PIN inside the modal (verified server-side)
+    setEditingSale(sale);
   };
 
   const handleVerifyPinAndOpenEdit = async (e: React.FormEvent) => {
@@ -1179,7 +1169,7 @@ export const SalesPOSView: React.FC = () => {
                             <span className="px-2 py-0.5 rounded text-[10px] font-bold bg-rose-100 text-rose-800 border border-rose-300">
                               VOIDED
                             </span>
-                          ) : (
+                          ) : currentUser.role === 'admin' ? (
                             <button
                               type="button"
                               onClick={() => {
@@ -1191,12 +1181,12 @@ export const SalesPOSView: React.FC = () => {
                                 });
                               }}
                               className="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded font-bold text-[10px] transition-colors inline-flex items-center gap-1 shadow-2xs cursor-pointer"
-                              title="Void & Delete Invoice (Admin PIN required)"
+                              title="Admin Only: Void & Delete Invoice"
                             >
                               <Trash className="w-3 h-3 text-rose-600" />
                               Void
                             </button>
-                          )}
+                          ) : null}
                         </div>
                       </td>
                     </tr>
@@ -1529,7 +1519,7 @@ export const SalesPOSView: React.FC = () => {
             customers={customers}
             products={products}
             onClose={() => setEditingSale(null)}
-            onSave={(saleId, updated) => updateSale(saleId, updated)}
+            onSave={(saleId, updated, pin) => updateSale(saleId, updated, pin)}
           />
         </ErrorBoundary>
       )}

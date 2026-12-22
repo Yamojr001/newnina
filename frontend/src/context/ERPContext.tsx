@@ -155,8 +155,10 @@ interface ERPContextType {
   }) => CustomerPayment;
   getCustomerDebtBalance: (customerId: string, targetVatMode?: 'VAT' | 'NON_VAT' | 'ALL') => number;
   getCustomerLedger: (customerId: string, targetVatMode?: 'VAT' | 'NON_VAT' | 'ALL') => CustomerLedgerEntry[];
-  deleteLedgerEntry: (entryId: string) => void;
-  deleteCustomerPayment: (paymentId: string) => void;
+  deleteLedgerEntry: (entryId: string) => Promise<void>;
+  updateLedgerEntry: (entryId: string, data: any) => Promise<void>;
+  deleteCustomerPayment: (paymentId: string) => Promise<void>;
+  updateCustomerPayment: (paymentId: string, data: any) => Promise<void>;
 
   // POS Sales State & Actions
   cartItems: SaleCartItem[];
@@ -260,7 +262,7 @@ interface ERPContextType {
   // Sales Submission & Admin Edit Authorization
   submitSale: (saleId: string) => void;
   submitAllSales: (saleIds?: string[]) => void;
-  updateSale: (saleId: string, updatedSale: Partial<Transaction>) => Promise<void>;
+  updateSale: (saleId: string, updatedSale: Partial<Transaction>, adminPin?: string) => Promise<void>;
   markSalesAsPickedUp: (saleIds: string[], manifestNo?: string) => void;
   unmarkSalesAsPickedUp: (saleIds: string[]) => void;
   adminEditPinSettings: AdminEditPinSettings;
@@ -1530,12 +1532,16 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
 
           return {
             id: displayId,
+            sourceId: Number(t.id) || undefined,
             receiptNo: cleanRecNo,
             channel: (txChannel === 'cash' ? 'cash' : (txChannel === 'official' ? 'official' : (isOfficialTx ? 'official' : 'cash'))) as 'official' | 'cash',
             customerName: t.customer_name || 'Walk-in Customer',
             customerId: t.customer_id ? String(t.customer_id) : undefined,
             date: t.date || (t.created_at ? t.created_at.split('T')[0] : new Date().toISOString().split('T')[0]),
             time: t.time || '12:00',
+            bankName: t.bank_name || undefined,
+            bankRefNo: t.bank_ref_no || undefined,
+            notes: t.notes || undefined,
             items: Array.isArray(t.items) ? t.items.map((i: any) => ({
               productId: String(i.product_id),
               sku: i.sku || 'ITEM',
@@ -2677,37 +2683,33 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     return newPayment;
   };
 
-  const deleteLedgerEntry = (entryId: string) => {
-    setLedgerEntries(prev => prev.map(e => e.id === entryId ? { 
-      ...e, 
-      isDeleted: true, 
-      status: 'CANCELLED',
-      deletedAt: new Date().toISOString(),
-      deletedBy: currentUser.name
-    } : e));
+  const updateLedgerEntry = async (entryId: string, data: any): Promise<void> => {
+    await apiClient.updateLedgerEntry(entryId, data);
+    await syncBackendData();
   };
 
-  const deleteCustomerPayment = (paymentId: string) => {
-    const target = customerPayments.find(p => p.id === paymentId);
-    setCustomerPayments(prev => prev.map(p => p.id === paymentId ? { 
-      ...p, 
-      isDeleted: true, 
-      status: 'CANCELLED',
-      deletedAt: new Date().toISOString(),
-      deletedBy: currentUser.name
-    } : p));
+  const deleteLedgerEntry = async (entryId: string): Promise<void> => {
+    await apiClient.deleteLedgerEntry(entryId);
+    setLedgerEntries(prev => prev.filter(e => String(e.id) !== String(entryId)));
+    await syncBackendData();
+  };
 
-    try {
-      const stored = JSON.parse(localStorage.getItem('nina_deleted_payments_meta') || '{}');
-      stored[paymentId] = { isDeleted: true, deletedAt: new Date().toISOString() };
-      localStorage.setItem('nina_deleted_payments_meta', JSON.stringify(stored));
-    } catch {}
+  const updateCustomerPayment = async (paymentId: string, data: any): Promise<void> => {
+    await apiClient.updateCustomerPayment(paymentId, data);
+    await syncBackendData();
+  };
+
+  const deleteCustomerPayment = async (paymentId: string): Promise<void> => {
+    const target = customerPayments.find(p => String(p.id) === String(paymentId));
+    await apiClient.deleteCustomerPayment(paymentId);
+    setCustomerPayments(prev => prev.filter(p => String(p.id) !== String(paymentId)));
+    await syncBackendData();
 
     logAuditEvent({
       action: 'DELETE_PAYMENT',
       category: 'CUSTOMERS',
       priority: 'CRITICAL',
-      details: `Deleted customer payment #${target?.receiptNo || target?.paymentNo || paymentId} for ${target?.customerName} (₦${target?.amount || 0}). Debt balance re-instated.`
+      details: `Deleted customer payment #${target?.receiptNo || target?.paymentNo || paymentId} for ${target?.customerName || 'customer'} (₦${target?.amount || 0}). Debt balance re-instated.`
     });
   };
 
@@ -3328,18 +3330,33 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     });
   };
 
-  const updateSale = async (saleId: string, updatedSale: Partial<Transaction>): Promise<void> => {
-    const result = await apiClient.updateTransaction(saleId, {
+  const updateSale = async (saleId: string, updatedSale: Partial<Transaction>, adminPin?: string): Promise<void> => {
+    const payload: Record<string, any> = {
       customer_name: updatedSale.customerName,
       customer_id: updatedSale.customerId ?? null,
       amount_paid: updatedSale.amountPaid,
-      items: updatedSale.items?.map(item => ({
+    };
+    if (updatedSale.date) payload.date = updatedSale.date;
+    if (updatedSale.time) payload.time = updatedSale.time;
+    if (updatedSale.paymentMethod) payload.payment_method = updatedSale.paymentMethod;
+    if (updatedSale.bankName !== undefined) payload.bank_name = updatedSale.bankName;
+    if (updatedSale.bankRefNo !== undefined) payload.bank_ref_no = updatedSale.bankRefNo;
+    if (updatedSale.cashierName !== undefined) payload.cashier_name = updatedSale.cashierName;
+    if (updatedSale.notes !== undefined) payload.notes = updatedSale.notes;
+    if (updatedSale.items) {
+      payload.items = updatedSale.items.map(item => ({
         product_id: item.productId,
+        product_name: item.name,
         unit_price: item.unitPrice,
         quantity: item.qty,
         discount_percent: item.discountPercent || 0,
-      })),
-    });
+      }));
+    }
+    if (adminPin && adminPin.trim() !== '') {
+      payload.admin_pin = adminPin.trim();
+    }
+
+    const result = await apiClient.updateTransaction(saleId, payload);
 
     try {
       const stored = JSON.parse(localStorage.getItem('nina_edited_sales_meta') || '{}');
@@ -3979,24 +3996,28 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
   };
 
   const deleteSale = async (saleId: string): Promise<void> => {
-    const targetSale = sales.find(s => String(s.id) === String(saleId) || String(s.receiptNo) === String(saleId));
-    if (!targetSale) {
-      throw new Error(`Sale #${saleId} was not found.`);
-    }
+    const targetSale = sales.find(
+      s =>
+        String(s.id) === String(saleId) ||
+        String(s.receiptNo) === String(saleId) ||
+        (s.sourceId !== undefined && String(s.sourceId) === String(saleId))
+    );
 
     await apiClient.deleteSale(saleId);
-    setSales(prev => prev.map(s =>
-      s.id === targetSale.id || s.receiptNo === targetSale.receiptNo
-        ? { ...s, status: 'Cancelled', isDeleted: true, deletedAt: new Date().toISOString() }
-        : s
-    ));
+    if (targetSale) {
+      setSales(prev => prev.map(s =>
+        s.id === targetSale.id || s.receiptNo === targetSale.receiptNo
+          ? { ...s, status: 'Cancelled', isDeleted: true, deletedAt: new Date().toISOString() }
+          : s
+      ));
+    }
     await syncBackendData();
 
     logAuditEvent({
       action: 'VOID_SALE',
       category: 'SALES',
       priority: 'CRITICAL',
-      details: `Voided invoice #${targetSale.receiptNo || targetSale.id}; server reversed its stock allocations and customer debt.`
+      details: `Voided invoice #${targetSale?.receiptNo || saleId}; server reversed its stock allocations and customer debt.`
     });
   };
 
@@ -4738,7 +4759,9 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
         getCustomerDebtBalance,
         getCustomerLedger,
         deleteLedgerEntry,
+        updateLedgerEntry,
         deleteCustomerPayment,
+        updateCustomerPayment,
         cartItems,
         addToCart,
         updateCartItemPrice,

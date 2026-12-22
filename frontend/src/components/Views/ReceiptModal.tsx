@@ -5,7 +5,8 @@ import { NinaBrandLogo } from '../Common/NinaBrandLogo';
 import { calculateSaleLine } from '../../utils/saleAccounting';
 
 export const ReceiptModal: React.FC = () => {
-  const { viewReceipt, closeReceipt, deleteSale, requestAdminAuth, customers } = useERP();
+  const { viewReceipt, closeReceipt, deleteSale, requestAdminAuth, customers, currentUser } = useERP();
+  const isAdmin = currentUser.role === 'admin';
 
   if (!viewReceipt) return null;
 
@@ -138,13 +139,15 @@ export const ReceiptModal: React.FC = () => {
         </button>
 
         <div className="flex gap-2">
-          <button
-            onClick={handleDelete}
-            className="px-3 py-1.5 bg-rose-100 text-rose-800 text-xs font-bold rounded flex items-center gap-1.5 hover:bg-rose-200 transition-colors uppercase tracking-wider"
-          >
-            <Trash className="w-4 h-4" />
-            Void / Delete Sale
-          </button>
+          {isAdmin && (
+            <button
+              onClick={handleDelete}
+              className="px-3 py-1.5 bg-rose-100 text-rose-800 text-xs font-bold rounded flex items-center gap-1.5 hover:bg-rose-200 transition-colors uppercase tracking-wider cursor-pointer"
+            >
+              <Trash className="w-4 h-4" />
+              Void / Delete Sale
+            </button>
+          )}
           <button
             onClick={handlePrint}
             className="px-4 py-2 bg-[#091426] text-white text-xs font-bold rounded flex items-center gap-2 hover:opacity-90 transition-opacity uppercase tracking-wider shadow-sm cursor-pointer"

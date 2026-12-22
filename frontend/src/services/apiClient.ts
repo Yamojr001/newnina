@@ -289,8 +289,13 @@ class ApiClient {
   }
 
   // Customers & Debts
-  public async getCustomers() {
-    return this.request('/customers');
+  public async getCustomers(params?: { from_date?: string; to_date?: string; search?: string }) {
+    const query = new URLSearchParams();
+    if (params?.from_date) query.set('from_date', params.from_date);
+    if (params?.to_date) query.set('to_date', params.to_date);
+    if (params?.search) query.set('search', params.search);
+    const qs = query.toString() ? `?${query.toString()}` : '';
+    return this.request(`/customers${qs}`);
   }
 
   public async createCustomer(data: any) {
@@ -309,8 +314,34 @@ class ApiClient {
     return this.request('/ledger-entries');
   }
 
+  public async updateLedgerEntry(id: number | string, data: any) {
+    return this.request(`/ledger-entries/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  public async deleteLedgerEntry(id: number | string) {
+    return this.request(`/ledger-entries/${id}`, {
+      method: 'DELETE',
+    });
+  }
+
   public async getAllCustomerPayments() {
     return this.request('/customer-payments');
+  }
+
+  public async updateCustomerPayment(id: number | string, data: any) {
+    return this.request(`/customer-payments/${id}`, {
+      method: 'PUT',
+      body: JSON.stringify(data),
+    });
+  }
+
+  public async deleteCustomerPayment(id: number | string) {
+    return this.request(`/customer-payments/${id}`, {
+      method: 'DELETE',
+    });
   }
 
   public async recordCustomerPayment(data: {
@@ -360,6 +391,10 @@ class ApiClient {
     return this.request(`/transactions?limit=${limit}`);
   }
 
+  public async getTransaction(id: number | string) {
+    return this.request(`/transactions/${id}`);
+  }
+
   public async getAllTransactions(params: {
     search?: string;
     type?: string;
@@ -382,8 +417,17 @@ class ApiClient {
     return this.request(`/all-transactions${qs}`);
   }
 
-  public async getCustomerLedger(customerId: string | number, channel?: 'official' | 'cash' | 'merged') {
-    const qs = channel ? `?channel=${encodeURIComponent(channel)}` : '';
+  public async getCustomerLedger(
+    customerId: string | number,
+    channel?: 'official' | 'cash' | 'merged',
+    fromDate?: string,
+    toDate?: string
+  ) {
+    const query = new URLSearchParams();
+    if (channel) query.set('channel', channel);
+    if (fromDate) query.set('from_date', fromDate);
+    if (toDate) query.set('to_date', toDate);
+    const qs = query.toString() ? `?${query.toString()}` : '';
     return this.request(`/customers/${customerId}/ledger${qs}`);
   }
 

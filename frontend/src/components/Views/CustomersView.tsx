@@ -1,5 +1,6 @@
-import React, { useState, useMemo } from 'react';
+import React, { useState, useMemo, useEffect } from 'react';
 import { useERP } from '../../context/ERPContext';
+import { apiClient } from '../../services/apiClient';
 import { Customer } from '../../types';
 import { AddCustomerModal } from '../Customers/AddCustomerModal';
 import { EditCustomerModal } from '../Customers/EditCustomerModal';
@@ -23,11 +24,41 @@ export const CustomersView: React.FC = () => {
     systemSettings
   } = useERP();
 
-  // Search & Date Filters
+  // Search & Date Filters (Default: All Time so nothing is hidden; date filter applies ONLY to Purchases & Paid while Balance stays Entire)
   const [searchTerm, setSearchTerm] = useState('');
   const currentYear = new Date().getFullYear();
-  const [fromDate, setFromDate] = useState(`${currentYear}-01-01`);
-  const [toDate, setToDate] = useState(`${currentYear}-12-31`);
+  const [fromDate, setFromDate] = useState('');
+  const [toDate, setToDate] = useState('');
+  const [periodMetricsMap, setPeriodMetricsMap] = useState<Record<string, any> | null>(null);
+
+  const isDateFiltered = fromDate !== '' || toDate !== '';
+
+  useEffect(() => {
+    if (!isDateFiltered) {
+      setPeriodMetricsMap(null);
+      return;
+    }
+    let cancelled = false;
+    apiClient
+      .getCustomers({
+        from_date: fromDate || undefined,
+        to_date: toDate || undefined,
+      })
+      .then((rows: any[]) => {
+        if (cancelled || !Array.isArray(rows)) return;
+        const map: Record<string, any> = {};
+        for (const r of rows) {
+          map[String(r.id)] = r;
+        }
+        setPeriodMetricsMap(map);
+      })
+      .catch(() => {
+        if (!cancelled) setPeriodMetricsMap(null);
+      });
+    return () => {
+      cancelled = true;
+    };
+  }, [fromDate, toDate, isDateFiltered, systemScope]);
 
   // Modals state
   const [showAddModal, setShowAddModal] = useState(false);
@@ -79,10 +110,10 @@ export const CustomersView: React.FC = () => {
         return true;
       });
 
-      // Sales within selected date range
+      // Sales within selected date range (empty fromDate/toDate = All Time)
       const salesInInterval = custSales.filter(s => {
         const d = normalizeDateStr(s.date);
-        return !d || (d >= fromDate && d <= toDate);
+        return !d || ((!fromDate || d >= fromDate) && (!toDate || d <= toDate));
       });
       const totalPurchase = salesInInterval.reduce((acc, s) => acc + (s.grandTotal || 0), 0);
       const spotPaymentsInInterval = salesInInterval.reduce((acc, s) => acc + appliedSalePayment(s.amountPaid, s.changeDue), 0);
@@ -105,7 +136,7 @@ export const CustomersView: React.FC = () => {
       });
       const paymentsInInterval = custPayments.filter(p => {
         const d = normalizeDateStr(p.date);
-        return !d || (d >= fromDate && d <= toDate);
+        return !d || ((!fromDate || d >= fromDate) && (!toDate || d <= toDate));
       });
       const directPaymentsInInterval = paymentsInInterval.reduce((acc, p) => acc + (p.amount || 0), 0);
       const totalPaidInInterval = directPaymentsInInterval + spotPaymentsInInterval;
@@ -113,14 +144,14 @@ export const CustomersView: React.FC = () => {
       // Historical activity before fromDate
       const salesBefore = custSales.filter(s => {
         const d = normalizeDateStr(s.date);
-        return d && d < fromDate;
+        return Boolean(fromDate && d && d < fromDate);
       });
       const purchasesBefore = salesBefore.reduce((acc, s) => acc + (s.grandTotal || 0), 0);
       const spotPaidBefore = salesBefore.reduce((acc, s) => acc + appliedSalePayment(s.amountPaid, s.changeDue), 0);
 
       const paymentsBefore = custPayments.filter(p => {
         const d = normalizeDateStr(p.date);
-        return d && d < fromDate;
+        return Boolean(fromDate && d && d < fromDate);
       }).reduce((acc, p) => acc + (p.amount || 0), 0);
 
       const effectiveOpeningDebt = systemScope === 'official'
@@ -129,11 +160,15 @@ export const CustomersView: React.FC = () => {
         ? (cust.cash_opening_debt !== undefined ? cust.cash_opening_debt : 0)
         : ((cust.official_opening_debt !== undefined ? cust.official_opening_debt : (cust.openingDebt || 0)) + (cust.cash_opening_debt || 0));
 
-      const isDefaultFullYear = fromDate === `${currentYear}-01-01` && toDate === `${currentYear}-12-31`;
+      const remotePeriod = isDateFiltered && periodMetricsMap ? periodMetricsMap[String(cust.id)] : null;
 
-      // Official & Cash balances (strictly independent per channel, authoritative from MySQL)
-      const officialBal = getCustomerDebtBalance(cust.id, 'VAT');
-      const cashBal = getCustomerDebtBalance(cust.id, 'NON_VAT');
+      // Official & Cash balances (ALWAYS ENTIRE all-time per channel, authoritative from MySQL — never clipped by date filter)
+      const officialBal = remotePeriod?.official_balance !== undefined
+        ? Number(remotePeriod.official_balance)
+        : getCustomerDebtBalance(cust.id, 'VAT');
+      const cashBal = remotePeriod?.cash_balance !== undefined
+        ? Number(remotePeriod.cash_balance)
+        : getCustomerDebtBalance(cust.id, 'NON_VAT');
       const mergedBal = Math.round((officialBal + cashBal) * 100) / 100;
 
       const authoritativeBalance = systemScope === 'official'
@@ -142,7 +177,16 @@ export const CustomersView: React.FC = () => {
         ? cashBal
         : mergedBal;
 
-      const authoritativePurchases = cust.hasBackendMetrics && isDefaultFullYear
+      // Purchases & Paid apply strictly to the date filter (server-computed when filtered, or all-time when unfiltered)
+      const authoritativePurchases = remotePeriod
+        ? Number(
+            systemScope === 'official'
+              ? (remotePeriod.official_purchases ?? remotePeriod.purchases ?? 0)
+              : systemScope === 'cash'
+              ? (remotePeriod.cash_purchases ?? remotePeriod.purchases ?? 0)
+              : (remotePeriod.total_purchases ?? remotePeriod.purchases ?? 0)
+          )
+        : !isDateFiltered && cust.hasBackendMetrics
         ? (systemScope === 'official'
             ? (cust.official_purchases ?? cust.purchases ?? totalPurchase)
             : systemScope === 'cash'
@@ -150,7 +194,15 @@ export const CustomersView: React.FC = () => {
             : (cust.total_purchases ?? cust.purchases ?? totalPurchase))
         : totalPurchase;
 
-      const authoritativePaid = cust.hasBackendMetrics && isDefaultFullYear
+      const authoritativePaid = remotePeriod
+        ? Number(
+            systemScope === 'official'
+              ? (remotePeriod.official_paid ?? remotePeriod.paid ?? 0)
+              : systemScope === 'cash'
+              ? (remotePeriod.cash_paid ?? remotePeriod.paid ?? 0)
+              : (remotePeriod.total_paid ?? remotePeriod.paid ?? 0)
+          )
+        : !isDateFiltered && cust.hasBackendMetrics
         ? (systemScope === 'official'
             ? (cust.official_paid ?? cust.paid ?? totalPaidInInterval)
             : systemScope === 'cash'
@@ -164,11 +216,13 @@ export const CustomersView: React.FC = () => {
         ? (cust.cash_adjustments ?? cust.adjustments ?? 0)
         : (cust.total_adjustments ?? cust.adjustments ?? 0);
 
-      const balanceBroughtForward = cust.hasBackendMetrics && isDefaultFullYear
+      const balanceBroughtForward = remotePeriod && remotePeriod.balance_bf !== undefined
+        ? Number(remotePeriod.balance_bf)
+        : !isDateFiltered && cust.hasBackendMetrics
         ? Math.round((effectiveOpeningDebt + adjustmentsAmt) * 100) / 100
         : (effectiveOpeningDebt + purchasesBefore - (spotPaidBefore + paymentsBefore));
 
-      const accountBalance = cust.hasBackendMetrics
+      const accountBalance = cust.hasBackendMetrics || remotePeriod
         ? authoritativeBalance
         : (balanceBroughtForward + totalPurchase - totalPaidInInterval);
 
@@ -183,7 +237,7 @@ export const CustomersView: React.FC = () => {
         merged_balance: mergedBal
       };
     });
-  }, [customers, sales, customerPayments, fromDate, toDate, systemScope, getCustomerDebtBalance]);
+  }, [customers, sales, customerPayments, fromDate, toDate, isDateFiltered, periodMetricsMap, systemScope, getCustomerDebtBalance]);
 
   const filteredCustomers = useMemo(() => {
     return enrichedCustomers
@@ -309,11 +363,42 @@ export const CustomersView: React.FC = () => {
           </div>
 
           <button
+            type="button"
+            onClick={() => {
+              setFromDate('');
+              setToDate('');
+            }}
+            className={`text-xs font-medium px-2 py-1 rounded border transition-colors cursor-pointer ${
+              !isDateFiltered
+                ? 'bg-slate-900 text-white border-slate-900'
+                : 'bg-slate-100 text-slate-600 border-slate-200 hover:text-slate-900'
+            }`}
+          >
+            All Time
+          </button>
+
+          <button
+            type="button"
+            onClick={() => {
+              const now = new Date();
+              const y = now.getFullYear();
+              const m = String(now.getMonth() + 1).padStart(2, '0');
+              const d = String(now.getDate()).padStart(2, '0');
+              setFromDate(`${y}-${m}-01`);
+              setToDate(`${y}-${m}-${d}`);
+            }}
+            className="text-xs text-slate-600 hover:text-slate-900 font-medium px-2 py-1 bg-slate-100 rounded border border-slate-200 transition-colors cursor-pointer"
+          >
+            This Month
+          </button>
+
+          <button
+            type="button"
             onClick={() => {
               setFromDate(`${currentYear}-01-01`);
               setToDate(`${currentYear}-12-31`);
             }}
-            className="text-xs text-slate-600 hover:text-slate-900 font-medium px-2 py-1 bg-slate-100 rounded border border-slate-200 transition-colors"
+            className="text-xs text-slate-600 hover:text-slate-900 font-medium px-2 py-1 bg-slate-100 rounded border border-slate-200 transition-colors cursor-pointer"
           >
             Year {currentYear}
           </button>

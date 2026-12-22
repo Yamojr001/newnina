@@ -13,10 +13,14 @@ interface CustomerLedgerModalProps {
 
 interface RemoteLedgerPayload {
   opening_debt: number;
+  registered_opening_debt?: number;
   purchases: number;
   paid: number;
   adjustments: number;
   current_balance: number;
+  is_date_filtered?: boolean;
+  from_date?: string | null;
+  to_date?: string | null;
   channel: 'official' | 'cash' | 'merged';
   ledger: Array<{
     id: string;
@@ -35,6 +39,9 @@ interface RemoteLedgerPayload {
   }>;
 }
 
+const toLocalIso = (d: Date): string =>
+  `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+
 export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ customer, onClose }) => {
   const { getCustomerDebtBalance, getCustomerLedger, systemScope, systemSettings, customers } = useERP();
 
@@ -43,6 +50,9 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ custom
   const [showAlterModal, setShowAlterModal] = useState<boolean>(false);
   const [remoteData, setRemoteData] = useState<RemoteLedgerPayload | null>(null);
   const [isLoading, setIsLoading] = useState<boolean>(false);
+  const [fromDate, setFromDate] = useState<string>('');
+  const [toDate, setToDate] = useState<string>('');
+  const [datePreset, setDatePreset] = useState<'all' | 'month' | 'year' | 'custom'>('all');
 
   const liveCustomer = customer ? (customers.find(c => c.id === customer.id) || customer) : null;
   const activeChannel: 'official' | 'cash' =
@@ -53,6 +63,23 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ custom
       : selectedMergedChannel;
 
   const effectiveMode: 'VAT' | 'NON_VAT' = activeChannel === 'official' ? 'VAT' : 'NON_VAT';
+  const isDateFiltered = fromDate !== '' || toDate !== '';
+
+  const applyDatePreset = (preset: 'all' | 'month' | 'year') => {
+    setDatePreset(preset);
+    const now = new Date();
+    if (preset === 'all') {
+      setFromDate('');
+      setToDate('');
+    } else if (preset === 'month') {
+      const start = new Date(now.getFullYear(), now.getMonth(), 1);
+      setFromDate(toLocalIso(start));
+      setToDate(toLocalIso(now));
+    } else if (preset === 'year') {
+      setFromDate(`${now.getFullYear()}-01-01`);
+      setToDate(`${now.getFullYear()}-12-31`);
+    }
+  };
 
   const fetchLedger = useCallback(async () => {
     if (!liveCustomer) return;
@@ -60,7 +87,9 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ custom
     try {
       const res: RemoteLedgerPayload = await apiClient.getCustomerLedger(
         liveCustomer.id,
-        systemScope === 'merged' ? activeChannel : undefined
+        systemScope === 'merged' ? activeChannel : undefined,
+        fromDate || undefined,
+        toDate || undefined
       );
       if (res && Array.isArray(res.ledger)) {
         setRemoteData(res);
@@ -71,14 +100,20 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ custom
     } finally {
       setIsLoading(false);
     }
-  }, [liveCustomer?.id, activeChannel, systemScope]);
+  }, [liveCustomer?.id, activeChannel, systemScope, fromDate, toDate]);
+
+  useEffect(() => {
+    setFromDate('');
+    setToDate('');
+    setDatePreset('all');
+  }, [customer?.id]);
 
   useEffect(() => {
     if (liveCustomer) {
       setRemoteData(null);
       fetchLedger();
     }
-  }, [liveCustomer?.id, activeChannel, fetchLedger]);
+  }, [liveCustomer?.id, activeChannel, fromDate, toDate, fetchLedger]);
 
   if (!liveCustomer) return null;
 
@@ -231,41 +266,101 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ custom
           </div>
         )}
 
+        {/* Date Filter Bar — Filters Purchases & Payments only; Balance always stays Entire All-Time */}
+        <div className="flex flex-wrap items-center justify-between gap-2 bg-slate-50 px-3 py-2 rounded border border-slate-200 text-xs print:hidden">
+          <div className="flex items-center gap-1.5">
+            {([
+              { id: 'all', label: 'All Time' },
+              { id: 'month', label: 'This Month' },
+              { id: 'year', label: `Year ${new Date().getFullYear()}` },
+            ] as const).map((p) => (
+              <button
+                key={p.id}
+                type="button"
+                onClick={() => applyDatePreset(p.id)}
+                className={`px-2 py-1 rounded text-[11px] font-medium border transition-colors cursor-pointer ${
+                  datePreset === p.id
+                    ? 'bg-slate-900 text-white border-slate-900'
+                    : 'bg-white text-slate-600 border-slate-200 hover:bg-slate-100'
+                }`}
+              >
+                {p.label}
+              </button>
+            ))}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-[11px]">
+            <div className="flex items-center gap-1">
+              <span className="text-slate-500">From</span>
+              <input
+                type="date"
+                value={fromDate}
+                onChange={(e) => {
+                  setDatePreset('custom');
+                  setFromDate(e.target.value);
+                }}
+                className="border border-slate-200 rounded px-1.5 py-0.5 font-mono text-[11px] bg-white text-slate-800"
+              />
+            </div>
+            <div className="flex items-center gap-1">
+              <span className="text-slate-500">To</span>
+              <input
+                type="date"
+                value={toDate}
+                onChange={(e) => {
+                  setDatePreset('custom');
+                  setToDate(e.target.value);
+                }}
+                className="border border-slate-200 rounded px-1.5 py-0.5 font-mono text-[11px] bg-white text-slate-800"
+              />
+            </div>
+            {isDateFiltered && (
+              <button
+                type="button"
+                onClick={() => applyDatePreset('all')}
+                className="text-slate-600 hover:text-slate-900 underline cursor-pointer"
+              >
+                Show All
+              </button>
+            )}
+          </div>
+        </div>
+
         {/* Customer Metrics Grid */}
         <div className={`grid grid-cols-2 ${Math.abs(currentAdjustments) > 0.004 ? 'md:grid-cols-5' : 'md:grid-cols-4'} gap-2.5`}>
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
             <span className="text-[11px] font-medium text-slate-500 block">
-              Opening Balance B/F
+              {isDateFiltered && fromDate ? 'Balance B/F (Period)' : 'Opening Balance B/F'}
             </span>
             <div className="font-mono text-base font-semibold text-slate-800 mt-0.5">
               {formatCustomerBalance(currentOpening)}
             </div>
             <span className="text-[10px] text-slate-400 block mt-1">
-              Registered opening balance
+              {isDateFiltered && fromDate ? `Cumulative before ${fromDate}` : 'Registered opening balance'}
             </span>
           </div>
 
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
             <span className="text-[11px] font-medium text-slate-500 block">
-              Total Purchases
+              {isDateFiltered ? 'Purchases (Period)' : 'Total Purchases'}
             </span>
             <div className="font-mono text-base font-semibold text-slate-900 mt-0.5">
               ₦{currentPurchases.toLocaleString('en-NG', { minimumFractionDigits: 2 })}
             </div>
             <span className="text-[10px] text-slate-400 block mt-1">
-              All invoiced sales orders
+              {isDateFiltered ? 'Filtered date range only' : 'All invoiced sales orders'}
             </span>
           </div>
 
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
             <span className="text-[11px] font-medium text-slate-500 block">
-              Total Paid
+              {isDateFiltered ? 'Total Paid (Period)' : 'Total Paid'}
             </span>
             <div className="font-mono text-base font-semibold text-emerald-700 mt-0.5">
               ₦{currentPaid.toLocaleString('en-NG', { minimumFractionDigits: 2 })}
             </div>
             <span className="text-[10px] text-slate-400 block mt-1">
-              Spot paid + debt receipts
+              {isDateFiltered ? 'Filtered date range only' : 'Spot paid + debt receipts'}
             </span>
           </div>
 
@@ -278,7 +373,7 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ custom
                 {formatCustomerBalance(currentAdjustments)}
               </div>
               <span className="text-[10px] text-amber-700 block mt-1">
-                Admin track overrides
+                {isDateFiltered ? 'Overrides in selected period' : 'Admin track overrides'}
               </span>
             </div>
           )}
@@ -286,9 +381,9 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ custom
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
             <div className="flex items-center justify-between gap-1">
               <span className="text-[11px] font-medium text-slate-500 block">
-                Current Net Balance
+                Total Balance (Entire)
               </span>
-              {isTallied && (
+              {!isDateFiltered && isTallied && (
                 <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1 py-0.5 rounded shrink-0">
                   ✓ Reconciled
                 </span>
@@ -300,7 +395,11 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ custom
               </span>
             </div>
             <span className="text-[10px] text-slate-400 block mt-1">
-              {Math.abs(currentAdjustments) > 0.004 ? 'B/F + Purchases + Overrides - Paid' : 'B/F + Purchases - Paid = Net'}
+              {isDateFiltered
+                ? 'Entire all-time account balance'
+                : Math.abs(currentAdjustments) > 0.004
+                ? 'B/F + Purchases + Overrides - Paid'
+                : 'B/F + Purchases - Paid = Net'}
             </span>
           </div>
         </div>

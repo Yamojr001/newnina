@@ -12,6 +12,7 @@ use App\Models\ChannelSequence;
 use App\Models\ProductionBatch;
 use App\Models\ProductionBatchSaleAllocation;
 use App\Models\AuditLog;
+use App\Support\AdminPinVerifier;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
@@ -322,6 +323,56 @@ class TransactionController extends Controller
         $summary['total_unpaid_sales'] = round($summary['total_unpaid_sales'], 2);
         $summary['total_overrides_net'] = round($summary['total_overrides_net'], 2);
 
+        // Compute ENTIRE all-time net customer balance (UNAFFECTED by from_date / to_date!)
+        // Purchases & Payments above apply strictly to the date filter; Balance is ALWAYS entire.
+        $openingSum = 0.0;
+        $custOpenQuery = DB::table('customers')->where('status', '!=', 'ARCHIVED');
+        if ($customerId) {
+            $custOpenQuery->where('id', $customerId);
+        }
+        if (in_array('official', $channels, true)) {
+            $openingSum += (float) (clone $custOpenQuery)->sum('official_opening_debt');
+        }
+        if (in_array('cash', $channels, true)) {
+            $openingSum += (float) (clone $custOpenQuery)->sum('cash_opening_debt');
+        }
+
+        $allTimeUnpaidQuery = DB::table('transactions')
+            ->whereIn('channel', $channels)
+            ->whereNotIn('status', ['CANCELLED', 'Cancelled', 'VOIDED']);
+        if ($customerId) {
+            $allTimeUnpaidQuery->where('customer_id', $customerId);
+        } else {
+            $allTimeUnpaidQuery->whereNotNull('customer_id');
+        }
+        $allTimeUnpaid = (float) $allTimeUnpaidQuery->sum(
+            DB::raw('CASE WHEN payable_amount > GREATEST(0, amount_paid - change_due) THEN payable_amount - GREATEST(0, amount_paid - change_due) ELSE 0 END')
+        );
+
+        $allTimePayQuery = DB::table('customer_payments')->whereIn('channel', $channels);
+        if ($customerId) {
+            $allTimePayQuery->where('customer_id', $customerId);
+        } else {
+            $allTimePayQuery->whereNotNull('customer_id');
+        }
+        $allTimePayments = (float) $allTimePayQuery->sum('amount');
+
+        $allTimeAdjQuery = DB::table('customer_ledger_entries')
+            ->whereIn('channel', $channels)
+            ->whereIn('type', ['BALANCE_OVERRIDE_CLEAR', 'BALANCE_OVERRIDE', 'ADJUSTMENT', 'PREVIOUS_DEBT']);
+        if ($customerId) {
+            $allTimeAdjQuery->where('customer_id', $customerId);
+        } else {
+            $allTimeAdjQuery->whereNotNull('customer_id');
+        }
+        $allTimeAdjustments = (float) $allTimeAdjQuery->sum(DB::raw('debit - credit'));
+
+        $entireNetBalance = round($openingSum + $allTimeUnpaid + $allTimeAdjustments - $allTimePayments, 2);
+        if (abs($entireNetBalance) < 0.005) {
+            $entireNetBalance = 0.0;
+        }
+        $summary['entire_net_balance'] = $entireNetBalance;
+
         // Paginate
         $page = max(1, $request->integer('page', 1));
         $perPage = min(max($request->integer('per_page', 50), 10), 200);
@@ -515,6 +566,9 @@ class TransactionController extends Controller
             $vat = round($vat + $lineVat, 2);
             $calculatedItems[] = [
                 'product_id' => (int) $item['product_id'],
+                'product_name' => isset($item['product_name']) && trim((string) $item['product_name']) !== ''
+                    ? trim((string) $item['product_name'])
+                    : null,
                 'quantity' => $quantity,
                 'unit_price' => $unitPrice,
                 'subtotal' => $lineSubtotal,
@@ -572,7 +626,7 @@ class TransactionController extends Controller
             SaleItem::create([
                 'transaction_id' => $transaction->id,
                 'product_id' => $product->id,
-                'product_name' => $product->name,
+                'product_name' => !empty($itemData['product_name']) ? $itemData['product_name'] : $product->name,
                 'sku' => $product->sku,
                 'quantity' => $quantity,
                 'unit_price' => $itemData['unit_price'],
@@ -652,19 +706,36 @@ class TransactionController extends Controller
             return $this->destroy($request, $id);
         }
 
+        $user = $request->user();
+
+        // Any user may edit a transaction ONLY if they are Admin OR provide a valid Admin PIN / Admin password
+        $adminPin = $request->input('admin_pin');
+        if (!AdminPinVerifier::authorizeEdit($user, is_string($adminPin) ? $adminPin : null)) {
+            return response()->json([
+                'message' => 'Valid Admin Authorization PIN is required to edit transactions.',
+            ], 403);
+        }
+
         $validated = $request->validate([
             'customer_id' => 'sometimes|nullable|exists:customers,id',
             'customer_name' => 'sometimes|required|string|max:255',
+            'date' => 'sometimes|required|date',
+            'time' => 'sometimes|nullable|string|max:32',
+            'payment_method' => 'sometimes|required|in:CASH,BANK,CHEQUE,CREDIT',
+            'bank_name' => 'sometimes|nullable|string|max:120',
+            'bank_ref_no' => 'sometimes|nullable|string|max:120',
+            'cashier_name' => 'sometimes|nullable|string|max:120',
             'amount_paid' => 'sometimes|numeric|gte:0',
             'items' => 'sometimes|array|min:1',
             'items.*.product_id' => 'required_with:items|exists:products,id',
+            'items.*.product_name' => 'nullable|string|max:255',
             'items.*.quantity' => 'required_with:items|numeric|gt:0|decimal:0,2',
             'items.*.unit_price' => 'required_with:items|numeric|gte:0',
             'items.*.discount_percent' => 'nullable|numeric|gte:0|lte:100',
-            'notes' => 'sometimes|nullable|string',
+            'notes' => 'sometimes|nullable|string|max:1000',
             'status' => 'sometimes|in:COMPLETED',
+            'admin_pin' => 'sometimes|nullable|string|max:128',
         ]);
-        $user = $request->user();
 
         return DB::transaction(function () use ($validated, $channel, $id, $user, $request) {
             $tx = $this->findTransaction($channel, $id, true);
@@ -673,10 +744,32 @@ class TransactionController extends Controller
             }
             $saleChannel = $tx->channel;
 
+            // Enforce channel-safe payment method when payment_method is updated
+            if (array_key_exists('payment_method', $validated)) {
+                $pm = strtoupper($validated['payment_method']);
+                if ($saleChannel === 'official' && $pm === 'CASH') {
+                    return response()->json([
+                        'message' => 'Cash payment method is not permitted on an Official ledger invoice.',
+                    ], 422);
+                }
+                if ($saleChannel === 'cash' && in_array($pm, ['BANK', 'CHEQUE'], true)) {
+                    return response()->json([
+                        'message' => 'Bank/Cheque payment method is not permitted on a Cash ledger invoice.',
+                    ], 422);
+                }
+            }
+
+            $oldCustomerName = $tx->customer_name;
+            $oldPayable = (float) $tx->payable_amount;
+            $oldPaid = (float) $tx->amount_paid;
+
             $itemsChanged = array_key_exists('items', $validated);
             $customerChanged = array_key_exists('customer_id', $validated)
                 || array_key_exists('customer_name', $validated);
-            $paymentChanged = array_key_exists('amount_paid', $validated);
+            $paymentChanged = array_key_exists('amount_paid', $validated)
+                || array_key_exists('payment_method', $validated)
+                || array_key_exists('date', $validated)
+                || array_key_exists('time', $validated);
             $financialChanged = $itemsChanged || $customerChanged || $paymentChanged;
 
             if ($financialChanged) {
@@ -686,7 +779,9 @@ class TransactionController extends Controller
             $customerId = array_key_exists('customer_id', $validated)
                 ? $validated['customer_id']
                 : $tx->customer_id;
-            $customerName = $validated['customer_name'] ?? $tx->customer_name;
+            $customerName = isset($validated['customer_name'])
+                ? trim($validated['customer_name'])
+                : $tx->customer_name;
             $paid = round((float) ($validated['amount_paid'] ?? $tx->amount_paid), 2);
 
             $updates = [
@@ -694,6 +789,25 @@ class TransactionController extends Controller
                 'customer_name' => $customerName,
                 'amount_paid' => $paid,
             ];
+
+            if (array_key_exists('date', $validated)) {
+                $updates['date'] = $validated['date'];
+            }
+            if (array_key_exists('time', $validated) && $validated['time'] !== null && trim($validated['time']) !== '') {
+                $updates['time'] = trim($validated['time']);
+            }
+            if (array_key_exists('payment_method', $validated)) {
+                $updates['payment_method'] = strtoupper($validated['payment_method']);
+            }
+            if (array_key_exists('bank_name', $validated)) {
+                $updates['bank_name'] = $validated['bank_name'];
+            }
+            if (array_key_exists('bank_ref_no', $validated)) {
+                $updates['bank_ref_no'] = $validated['bank_ref_no'];
+            }
+            if (array_key_exists('cashier_name', $validated) && $validated['cashier_name'] !== null && trim($validated['cashier_name']) !== '') {
+                $updates['cashier_name'] = trim($validated['cashier_name']);
+            }
             if (array_key_exists('notes', $validated)) {
                 $updates['notes'] = $validated['notes'];
             }
@@ -719,6 +833,7 @@ class TransactionController extends Controller
                 : 'SETTLED';
 
             $tx->update($updates);
+            $tx->refresh();
 
             if ($itemsChanged) {
                 $this->recordSaleItems($tx, $calculation['items'], $saleChannel, $user);
@@ -733,7 +848,7 @@ class TransactionController extends Controller
                 'username' => $user->name ?? 'Admin',
                 'action' => 'UPDATE_SALE',
                 'module' => 'SALES',
-                'description' => "Updated sale {$tx->receipt_no}; payable {$tx->payable_amount}, paid {$tx->amount_paid}.",
+                'description' => "Updated sale {$tx->receipt_no} (client: '{$oldCustomerName}' → '{$tx->customer_name}', payable: ₦" . number_format($oldPayable, 2) . " → ₦" . number_format((float) $tx->payable_amount, 2) . ", paid: ₦" . number_format($oldPaid, 2) . " → ₦" . number_format((float) $tx->amount_paid, 2) . ").",
                 'ip_address' => $request->ip(),
                 'user_agent' => $request->userAgent(),
             ]);
@@ -749,6 +864,13 @@ class TransactionController extends Controller
     {
         $channel = $request->attributes->get('channel', 'official');
         $user = $request->user();
+
+        // STRICT ADMIN-ONLY DELETE: Only users with role === 'admin' may delete or void transactions.
+        if (!$user || $user->role !== 'admin') {
+            return response()->json([
+                'message' => 'Only Administrators are permitted to delete or void transactions.',
+            ], 403);
+        }
 
         return DB::transaction(function () use ($channel, $id, $user, $request) {
             $tx = $this->findTransaction($channel, $id, true);

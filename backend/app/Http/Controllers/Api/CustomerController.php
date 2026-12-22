@@ -9,6 +9,7 @@ use App\Models\CustomerPayment;
 use App\Models\SystemSetting;
 use App\Models\AuditLog;
 use App\Models\User;
+use App\Support\AdminPinVerifier;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Cache;
@@ -34,8 +35,11 @@ class CustomerController extends Controller
             });
         }
 
-        $customers = $query->get()->map(function ($cust) use ($channel) {
-            return $this->computeCustomerMetrics($cust, $channel);
+        $fromDate = $request->filled('from_date') ? substr((string) $request->input('from_date'), 0, 10) : null;
+        $toDate = $request->filled('to_date') ? substr((string) $request->input('to_date'), 0, 10) : null;
+
+        $customers = $query->get()->map(function ($cust) use ($channel, $fromDate, $toDate) {
+            return $this->computeCustomerMetrics($cust, $channel, $fromDate, $toDate);
         });
 
         return response()->json($customers);
@@ -132,8 +136,12 @@ class CustomerController extends Controller
             }
         }
 
+        $fromDate = $request->filled('from_date') ? substr((string) $request->input('from_date'), 0, 10) : null;
+        $toDate = $request->filled('to_date') ? substr((string) $request->input('to_date'), 0, 10) : null;
+        $isDateFiltered = $fromDate !== null || $toDate !== null;
+
         $channelsToInclude = $requestedChannel === 'merged' ? ['official', 'cash'] : [$requestedChannel];
-        $metrics = $this->computeCustomerMetrics($customer, $requestedChannel);
+        $metrics = $this->computeCustomerMetrics($customer, $requestedChannel, $fromDate, $toDate);
 
         $rows = [];
 
@@ -297,15 +305,66 @@ class CustomerController extends Controller
             return $row;
         }, $rows);
 
+        // Apply optional date filter to visible rows ONLY while keeping true cumulative running balances
+        // and keeping `current_balance` strictly the ENTIRE all-time customer balance!
+        if ($isDateFiltered) {
+            $priorRows = [];
+            $filteredRows = [];
+            foreach ($ledgerWithRunning as $row) {
+                $rowDate = $row['date'];
+                if ($fromDate !== null && ($row['type'] === 'OPENING_BALANCE' || $rowDate < $fromDate)) {
+                    $priorRows[] = $row;
+                    continue;
+                }
+                if ($toDate !== null && $rowDate > $toDate) {
+                    continue;
+                }
+                $filteredRows[] = $row;
+            }
+
+            if ($fromDate !== null && !empty($priorRows)) {
+                $lastPrior = end($priorRows);
+                $bfBal = round((float) $lastPrior['running_balance'], 2);
+                array_unshift($filteredRows, [
+                    'id' => "bf-{$requestedChannel}-{$customer->id}-{$fromDate}",
+                    'channel' => $requestedChannel === 'merged' ? 'official' : $requestedChannel,
+                    'customer_id' => $customer->id,
+                    'customer_name' => $customer->name,
+                    'date' => $fromDate,
+                    'time' => '00:00:00',
+                    'sort_order' => -1,
+                    'source_id' => 0,
+                    'type' => 'OPENING_BALANCE',
+                    'reference_no' => 'BAL-B/F',
+                    'description' => "Cumulative balance brought forward before {$fromDate}",
+                    'debit' => $bfBal > 0 ? $bfBal : 0.0,
+                    'credit' => $bfBal < 0 ? abs($bfBal) : 0.0,
+                    'running_balance' => $bfBal,
+                    'payment_method' => 'SYSTEM',
+                    'bank_name' => null,
+                    'recorded_by' => 'System',
+                    'notes' => null,
+                ]);
+            }
+
+            $ledgerDisplay = array_reverse($filteredRows);
+        } else {
+            $ledgerDisplay = array_reverse($ledgerWithRunning);
+        }
+
         return response()->json([
             'customer' => $metrics,
-            'opening_debt' => $metrics['opening_debt'],
+            'opening_debt' => $isDateFiltered && $fromDate !== null ? $metrics['balance_bf'] : $metrics['opening_debt'],
+            'registered_opening_debt' => $metrics['opening_debt'],
             'purchases' => $metrics['purchases'],
             'paid' => $metrics['paid'],
             'adjustments' => $metrics['adjustments'],
             'current_balance' => $metrics['current_balance'],
+            'is_date_filtered' => $isDateFiltered,
+            'from_date' => $fromDate,
+            'to_date' => $toDate,
             'channel' => $requestedChannel,
-            'ledger' => array_reverse($ledgerWithRunning), // newest first for UI display
+            'ledger' => $ledgerDisplay, // newest first for UI display
         ]);
     }
 
@@ -446,6 +505,317 @@ class CustomerController extends Controller
                 'message' => "Payment of ₦" . number_format($validated['amount'], 2) . " recorded successfully in " . ucfirst($channel) . " system.",
                 'payment' => $payment,
             ], 201);
+        });
+    }
+
+    /**
+     * Full edit of a Customer Payment transaction.
+     * Anyone can edit with a valid Admin Authorization PIN (Admins pass directly).
+     * Strictly channel-scoped.
+     */
+    public function updatePayment(Request $request, $id): JsonResponse
+    {
+        $channel = $request->attributes->get('channel', 'official');
+        $user = $request->user();
+
+        $adminPin = $request->input('admin_pin');
+        if (!AdminPinVerifier::authorizeEdit($user, is_string($adminPin) ? $adminPin : null)) {
+            return response()->json([
+                'message' => 'Valid Admin Authorization PIN is required to edit customer payments.',
+            ], 403);
+        }
+
+        $validated = $request->validate([
+            'customer_id' => 'sometimes|nullable|exists:customers,id',
+            'customer_name' => 'sometimes|required|string|max:255',
+            'amount' => 'sometimes|required|numeric|gt:0',
+            'date' => 'sometimes|required|date',
+            'time' => 'sometimes|nullable|string|max:32',
+            'payment_method' => 'sometimes|required|in:CASH,BANK,CHEQUE',
+            'bank_name' => 'sometimes|nullable|string|max:120',
+            'bank_ref_no' => 'sometimes|nullable|string|max:120',
+            'reference_no' => 'sometimes|nullable|string|max:120',
+            'received_by' => 'sometimes|nullable|string|max:120',
+            'notes' => 'sometimes|nullable|string|max:1000',
+            'admin_pin' => 'sometimes|nullable|string|max:128',
+        ]);
+
+        return DB::transaction(function () use ($validated, $channel, $id, $user, $request) {
+            $query = CustomerPayment::query()->lockForUpdate();
+            if ($channel !== 'merged') {
+                $query->where('channel', $channel);
+            }
+            $payment = $query->findOrFail($id);
+            $payChannel = $payment->channel;
+
+            if (array_key_exists('payment_method', $validated)) {
+                $pm = strtoupper($validated['payment_method']);
+                if ($payChannel === 'official' && $pm === 'CASH') {
+                    return response()->json([
+                        'message' => 'Cash payment method is not permitted in the Official ledger.',
+                    ], 422);
+                }
+                if ($payChannel === 'cash' && in_array($pm, ['BANK', 'CHEQUE'], true)) {
+                    return response()->json([
+                        'message' => 'Bank/Cheque payment method is not permitted in the Cash ledger.',
+                    ], 422);
+                }
+            }
+
+            $oldCustomerName = $payment->customer_name;
+            $oldAmount = (float) $payment->amount;
+            $oldPaymentNo = $payment->payment_no;
+
+            $updates = [];
+            foreach (['customer_id', 'bank_name', 'bank_ref_no', 'reference_no', 'notes', 'date'] as $field) {
+                if (array_key_exists($field, $validated)) {
+                    $updates[$field] = $validated[$field];
+                }
+            }
+            if (array_key_exists('customer_name', $validated)) {
+                $updates['customer_name'] = trim($validated['customer_name']);
+            }
+            if (array_key_exists('amount', $validated)) {
+                $updates['amount'] = round((float) $validated['amount'], 2);
+            }
+            if (array_key_exists('time', $validated) && $validated['time'] !== null && trim($validated['time']) !== '') {
+                $updates['time'] = trim($validated['time']);
+            }
+            if (array_key_exists('payment_method', $validated)) {
+                $updates['payment_method'] = strtoupper($validated['payment_method']);
+            }
+            if (array_key_exists('received_by', $validated) && $validated['received_by'] !== null && trim($validated['received_by']) !== '') {
+                $updates['received_by'] = trim($validated['received_by']);
+            }
+
+            $payment->update($updates);
+            $payment->refresh();
+
+            // Keep linked PAYMENT ledger entry in sync
+            CustomerLedgerEntry::query()
+                ->where('channel', $payChannel)
+                ->where('type', 'PAYMENT')
+                ->where('reference_no', $oldPaymentNo)
+                ->update([
+                    'customer_id' => $payment->customer_id,
+                    'customer_name' => $payment->customer_name,
+                    'date' => $payment->date,
+                    'time' => $payment->time,
+                    'description' => "Debt payment received ({$payment->payment_method})",
+                    'credit' => $payment->amount,
+                    'payment_method' => $payment->payment_method,
+                    'bank_name' => $payment->bank_name,
+                    'bank_ref_no' => $payment->bank_ref_no,
+                    'recorded_by' => $payment->received_by,
+                    'notes' => $payment->notes,
+                ]);
+
+            AuditLog::create([
+                'channel' => $payChannel,
+                'user_id' => $user->id ?? null,
+                'username' => $user->name ?? 'Admin',
+                'action' => 'UPDATE_PAYMENT',
+                'module' => 'CUSTOMERS',
+                'description' => "Updated payment {$payment->payment_no} (client: '{$oldCustomerName}' → '{$payment->customer_name}', amount: ₦" . number_format($oldAmount, 2) . " → ₦" . number_format((float) $payment->amount, 2) . ").",
+                'ip_address' => $request->ip(),
+                'user_agent' => $request->userAgent(),
+            ]);
+
+            return response()->json([
+                'message' => 'Customer payment updated successfully.',
+                'payment' => $payment->fresh(),
+            ]);
+        });
+    }
+
+    /**
+     * Delete a Customer Payment transaction — STRICTLY ADMIN ONLY.
+     */
+    public function deletePayment(Request $request, $id): JsonResponse
+    {
+        $channel = $request->attributes->get('channel', 'official');
+        $user = $request->user();
+
+        if (!$user || $user->role !== 'admin') {
+            return response()->json([
+                'message' => 'Only Administrators are permitted to delete customer payments.',
+            ], 403);
+        }
+
+        return DB::transaction(function () use ($channel, $id, $user, $request) {
+            $query = CustomerPayment::query()->lockForUpdate();
+            if ($channel !== 'merged') {
+                $query->where('channel', $channel);
+            }
+            $payment = $query->findOrFail($id);
+            $payChannel = $payment->channel;
+            $paymentNo = $payment->payment_no;
+            $customerName = $payment->customer_name;
+            $amount = (float) $payment->amount;
+
+            CustomerLedgerEntry::query()
+                ->where('channel', $payChannel)
+                ->where('type', 'PAYMENT')
+                ->where('reference_no', $paymentNo)
+                ->delete();
+
+            $payment->delete();
+
+            AuditLog::create([
+                'channel' => $payChannel,
+                'user_id' => $user->id ?? null,
+                'username' => $user->name ?? 'Admin',
+                'action' => 'DELETE_PAYMENT',
+                'module' => 'CUSTOMERS',
+                'description' => "Deleted payment {$paymentNo} for '{$customerName}' (₦" . number_format($amount, 2) . "). Customer balance reconciled.",
+                'ip_address' => $request->ip(),
+                'user_agent' => $request->userAgent(),
+            ]);
+
+            return response()->json([
+                'message' => "Payment {$paymentNo} deleted and customer balance reconciled.",
+            ]);
+        });
+    }
+
+    /**
+     * Full edit of a standalone Balance Override / Adjustment ledger entry.
+     * Anyone can edit with a valid Admin Authorization PIN (Admins pass directly).
+     */
+    public function updateLedgerEntry(Request $request, $id): JsonResponse
+    {
+        $channel = $request->attributes->get('channel', 'official');
+        $user = $request->user();
+
+        $adminPin = $request->input('admin_pin');
+        if (!AdminPinVerifier::authorizeEdit($user, is_string($adminPin) ? $adminPin : null)) {
+            return response()->json([
+                'message' => 'Valid Admin Authorization PIN is required to edit ledger entries.',
+            ], 403);
+        }
+
+        $validated = $request->validate([
+            'customer_id' => 'sometimes|nullable|exists:customers,id',
+            'customer_name' => 'sometimes|required|string|max:255',
+            'date' => 'sometimes|required|date',
+            'time' => 'sometimes|nullable|string|max:32',
+            'debit' => 'sometimes|numeric|gte:0',
+            'credit' => 'sometimes|numeric|gte:0',
+            'description' => 'sometimes|required|string|max:500',
+            'notes' => 'sometimes|nullable|string|max:1000',
+            'recorded_by' => 'sometimes|nullable|string|max:120',
+            'admin_pin' => 'sometimes|nullable|string|max:128',
+        ]);
+
+        return DB::transaction(function () use ($validated, $channel, $id, $user, $request) {
+            $query = CustomerLedgerEntry::query()->lockForUpdate();
+            if ($channel !== 'merged') {
+                $query->where('channel', $channel);
+            }
+            $entry = $query->findOrFail($id);
+
+            $editableTypes = ['BALANCE_OVERRIDE', 'BALANCE_OVERRIDE_CLEAR', 'ADJUSTMENT', 'PREVIOUS_DEBT'];
+            if (!in_array($entry->type, $editableTypes, true)) {
+                return response()->json([
+                    'message' => 'This ledger entry is linked to a sale or payment and must be edited via its parent transaction.',
+                ], 422);
+            }
+
+            $oldCustomerName = $entry->customer_name;
+            $updates = [];
+            foreach (['customer_id', 'date', 'notes'] as $field) {
+                if (array_key_exists($field, $validated)) {
+                    $updates[$field] = $validated[$field];
+                }
+            }
+            if (array_key_exists('customer_name', $validated)) {
+                $updates['customer_name'] = trim($validated['customer_name']);
+            }
+            if (array_key_exists('time', $validated) && $validated['time'] !== null && trim($validated['time']) !== '') {
+                $updates['time'] = trim($validated['time']);
+            }
+            if (array_key_exists('debit', $validated)) {
+                $updates['debit'] = round((float) $validated['debit'], 2);
+            }
+            if (array_key_exists('credit', $validated)) {
+                $updates['credit'] = round((float) $validated['credit'], 2);
+            }
+            if (array_key_exists('description', $validated)) {
+                $updates['description'] = trim($validated['description']);
+            }
+            if (array_key_exists('recorded_by', $validated) && $validated['recorded_by'] !== null && trim($validated['recorded_by']) !== '') {
+                $updates['recorded_by'] = trim($validated['recorded_by']);
+            }
+
+            $entry->update($updates);
+            $entry->refresh();
+
+            AuditLog::create([
+                'channel' => $entry->channel,
+                'user_id' => $user->id ?? null,
+                'username' => $user->name ?? 'Admin',
+                'action' => 'UPDATE_LEDGER_ENTRY',
+                'module' => 'CUSTOMERS',
+                'description' => "Updated ledger entry {$entry->reference_no} ({$entry->type}) for '{$oldCustomerName}' → '{$entry->customer_name}' (debit: ₦" . number_format((float) $entry->debit, 2) . ", credit: ₦" . number_format((float) $entry->credit, 2) . ").",
+                'ip_address' => $request->ip(),
+                'user_agent' => $request->userAgent(),
+            ]);
+
+            return response()->json([
+                'message' => 'Ledger entry updated successfully.',
+                'entry' => $entry->fresh(),
+            ]);
+        });
+    }
+
+    /**
+     * Delete a standalone Balance Override / Adjustment ledger entry — STRICTLY ADMIN ONLY.
+     */
+    public function deleteLedgerEntry(Request $request, $id): JsonResponse
+    {
+        $channel = $request->attributes->get('channel', 'official');
+        $user = $request->user();
+
+        if (!$user || $user->role !== 'admin') {
+            return response()->json([
+                'message' => 'Only Administrators are permitted to delete ledger entries.',
+            ], 403);
+        }
+
+        return DB::transaction(function () use ($channel, $id, $user, $request) {
+            $query = CustomerLedgerEntry::query()->lockForUpdate();
+            if ($channel !== 'merged') {
+                $query->where('channel', $channel);
+            }
+            $entry = $query->findOrFail($id);
+
+            $deletableTypes = ['BALANCE_OVERRIDE', 'BALANCE_OVERRIDE_CLEAR', 'ADJUSTMENT', 'PREVIOUS_DEBT'];
+            if (!in_array($entry->type, $deletableTypes, true)) {
+                return response()->json([
+                    'message' => 'Linked sale or payment ledger rows must be deleted via their parent transaction.',
+                ], 422);
+            }
+
+            $ref = $entry->reference_no;
+            $custName = $entry->customer_name;
+            $entryChannel = $entry->channel;
+            $entryType = $entry->type;
+            $entry->delete();
+
+            AuditLog::create([
+                'channel' => $entryChannel,
+                'user_id' => $user->id ?? null,
+                'username' => $user->name ?? 'Admin',
+                'action' => 'DELETE_LEDGER_ENTRY',
+                'module' => 'CUSTOMERS',
+                'description' => "Deleted {$entryType} entry {$ref} for '{$custName}'.",
+                'ip_address' => $request->ip(),
+                'user_agent' => $request->userAgent(),
+            ]);
+
+            return response()->json([
+                'message' => "Ledger entry {$ref} deleted successfully.",
+            ]);
         });
     }
 
@@ -683,87 +1053,130 @@ class CustomerController extends Controller
 
     private function verifyAdminPinOrPassword(string $pin): bool
     {
-        if ($pin === '') {
-            return false;
-        }
-
-        $cleanUpper = strtoupper($pin);
-        $configuredPin = strtoupper((string) Cache::get('nina_admin_edit_pin', env('ADMIN_EDIT_PIN', 'NINA26')));
-        $masterPin = strtoupper((string) env('ADMIN_EDIT_PIN', 'NINA26'));
-
-        if ($cleanUpper === $configuredPin || $cleanUpper === $masterPin) {
-            return true;
-        }
-
-        // Also allow any active Administrator's account password
-        $admins = User::query()
-            ->where('role', 'admin')
-            ->where(function ($q) {
-                $q->whereNull('status')->orWhere('status', 'Active');
-            })
-            ->get(['id', 'password']);
-
-        foreach ($admins as $admin) {
-            if (Hash::check($pin, $admin->password)) {
-                return true;
-            }
-        }
-
-        return false;
+        return AdminPinVerifier::verify($pin);
     }
 
     /**
      * Compute authoritative, strictly isolated balance metrics for ONE channel ('official' or 'cash').
+     *
+     * IMPORTANT ACCOUNTING RULE:
+     * - `balance` is ALWAYS the ENTIRE all-time cumulative balance (never truncated by date filters).
+     * - `purchases`, `spot_paid`, `payments`, `total_paid`, and `adjustments` apply strictly to
+     *   [$fromDate, $toDate] when a date filter is provided (or all-time when omitted).
+     * - `balance_bf` is the exact cumulative balance strictly BEFORE $fromDate (or registered opening when omitted).
      */
-    private function computeChannelMetrics(Customer $cust, string $channel): array
-    {
+    private function computeChannelMetrics(
+        Customer $cust,
+        string $channel,
+        ?string $fromDate = null,
+        ?string $toDate = null
+    ): array {
         $opening = $channel === 'official'
             ? (float) $cust->official_opening_debt
             : (float) $cust->cash_opening_debt;
 
-        $unpaidSales = (float) DB::table('transactions')
+        // 1. ENTIRE ALL-TIME BALANCE (never affected by date filter)
+        $allTimeUnpaidSales = (float) DB::table('transactions')
             ->where('channel', $channel)
             ->where('customer_id', $cust->id)
             ->whereNotIn('status', ['CANCELLED', 'Cancelled', 'VOIDED'])
             ->sum(DB::raw('CASE WHEN payable_amount > GREATEST(0, amount_paid - change_due) THEN payable_amount - GREATEST(0, amount_paid - change_due) ELSE 0 END'));
 
-        $purchases = (float) DB::table('transactions')
-            ->where('channel', $channel)
-            ->where('customer_id', $cust->id)
-            ->whereNotIn('status', ['CANCELLED', 'Cancelled', 'VOIDED'])
-            ->sum('payable_amount');
-
-        $spotPaid = (float) DB::table('transactions')
-            ->where('channel', $channel)
-            ->where('customer_id', $cust->id)
-            ->whereNotIn('status', ['CANCELLED', 'Cancelled', 'VOIDED'])
-            ->sum(DB::raw('LEAST(payable_amount, GREATEST(0, amount_paid - change_due))'));
-
-        $payments = (float) DB::table('customer_payments')
+        $allTimePayments = (float) DB::table('customer_payments')
             ->where('channel', $channel)
             ->where('customer_id', $cust->id)
             ->sum('amount');
 
-        // Include explicit balance overrides & manual adjustments STRICTLY for this channel
-        $adjustments = (float) DB::table('customer_ledger_entries')
+        $allTimeAdjustments = (float) DB::table('customer_ledger_entries')
             ->where('channel', $channel)
             ->where('customer_id', $cust->id)
             ->whereIn('type', ['BALANCE_OVERRIDE_CLEAR', 'BALANCE_OVERRIDE', 'ADJUSTMENT', 'PREVIOUS_DEBT'])
             ->sum(DB::raw('debit - credit'));
 
-        $totalPaid = round($spotPaid + $payments, 2);
-        $balance = round($opening + $unpaidSales + $adjustments - $payments, 2);
+        $balance = round($opening + $allTimeUnpaidSales + $allTimeAdjustments - $allTimePayments, 2);
         if (abs($balance) < 0.005) {
             $balance = 0.0;
         }
 
+        // 2. DATE-FILTERED PURCHASES & PAYMENTS (applies to [$fromDate, $toDate], or all-time if null)
+        $txPeriodQuery = DB::table('transactions')
+            ->where('channel', $channel)
+            ->where('customer_id', $cust->id)
+            ->whereNotIn('status', ['CANCELLED', 'Cancelled', 'VOIDED']);
+        if ($fromDate !== null) {
+            $txPeriodQuery->where('date', '>=', $fromDate);
+        }
+        if ($toDate !== null) {
+            $txPeriodQuery->where('date', '<=', $toDate);
+        }
+        $purchases = (float) (clone $txPeriodQuery)->sum('payable_amount');
+        $spotPaid = (float) (clone $txPeriodQuery)->sum(
+            DB::raw('LEAST(payable_amount, GREATEST(0, amount_paid - change_due))')
+        );
+
+        $payPeriodQuery = DB::table('customer_payments')
+            ->where('channel', $channel)
+            ->where('customer_id', $cust->id);
+        if ($fromDate !== null) {
+            $payPeriodQuery->where('date', '>=', $fromDate);
+        }
+        if ($toDate !== null) {
+            $payPeriodQuery->where('date', '<=', $toDate);
+        }
+        $payments = (float) $payPeriodQuery->sum('amount');
+
+        $adjPeriodQuery = DB::table('customer_ledger_entries')
+            ->where('channel', $channel)
+            ->where('customer_id', $cust->id)
+            ->whereIn('type', ['BALANCE_OVERRIDE_CLEAR', 'BALANCE_OVERRIDE', 'ADJUSTMENT', 'PREVIOUS_DEBT']);
+        if ($fromDate !== null) {
+            $adjPeriodQuery->where('date', '>=', $fromDate);
+        }
+        if ($toDate !== null) {
+            $adjPeriodQuery->where('date', '<=', $toDate);
+        }
+        $adjustments = (float) $adjPeriodQuery->sum(DB::raw('debit - credit'));
+
+        // 3. Cumulative Balance Brought Forward strictly before $fromDate (when $fromDate is set)
+        $balanceBf = $opening;
+        if ($fromDate !== null) {
+            $unpaidBefore = (float) DB::table('transactions')
+                ->where('channel', $channel)
+                ->where('customer_id', $cust->id)
+                ->whereNotIn('status', ['CANCELLED', 'Cancelled', 'VOIDED'])
+                ->where('date', '<', $fromDate)
+                ->sum(DB::raw('CASE WHEN payable_amount > GREATEST(0, amount_paid - change_due) THEN payable_amount - GREATEST(0, amount_paid - change_due) ELSE 0 END'));
+
+            $payBefore = (float) DB::table('customer_payments')
+                ->where('channel', $channel)
+                ->where('customer_id', $cust->id)
+                ->where('date', '<', $fromDate)
+                ->sum('amount');
+
+            $adjBefore = (float) DB::table('customer_ledger_entries')
+                ->where('channel', $channel)
+                ->where('customer_id', $cust->id)
+                ->whereIn('type', ['BALANCE_OVERRIDE_CLEAR', 'BALANCE_OVERRIDE', 'ADJUSTMENT', 'PREVIOUS_DEBT'])
+                ->where('date', '<', $fromDate)
+                ->sum(DB::raw('debit - credit'));
+
+            $balanceBf = round($opening + $unpaidBefore + $adjBefore - $payBefore, 2);
+            if (abs($balanceBf) < 0.005) {
+                $balanceBf = 0.0;
+            }
+        }
+
+        $totalPaid = round($spotPaid + $payments, 2);
+
         return [
             'opening' => round($opening, 2),
+            'balance_bf' => round($balanceBf, 2),
             'purchases' => round($purchases, 2),
             'spot_paid' => round($spotPaid, 2),
             'payments' => round($payments, 2),
             'total_paid' => $totalPaid,
             'adjustments' => round($adjustments, 2),
+            'all_time_adjustments' => round($allTimeAdjustments, 2),
             'balance' => $balance,
         ];
     }
@@ -772,14 +1185,19 @@ class CustomerController extends Controller
      * Compute scoped debt and activity metrics for a customer.
      * Official and Cash metrics are computed independently and never mixed.
      */
-    private function computeCustomerMetrics(Customer $cust, string $channel): array
-    {
+    private function computeCustomerMetrics(
+        Customer $cust,
+        string $channel,
+        ?string $fromDate = null,
+        ?string $toDate = null
+    ): array {
         $arr = $cust->toArray();
 
-        $official = $this->computeChannelMetrics($cust, 'official');
-        $cash = $this->computeChannelMetrics($cust, 'cash');
+        $official = $this->computeChannelMetrics($cust, 'official', $fromDate, $toDate);
+        $cash = $this->computeChannelMetrics($cust, 'cash', $fromDate, $toDate);
 
         $mergedBalance = round($official['balance'] + $cash['balance'], 2);
+        $mergedBalanceBf = round($official['balance_bf'] + $cash['balance_bf'], 2);
         $totalPurchases = round($official['purchases'] + $cash['purchases'], 2);
         $totalPaid = round($official['total_paid'] + $cash['total_paid'], 2);
         $totalAdjustments = round($official['adjustments'] + $cash['adjustments'], 2);
@@ -787,6 +1205,9 @@ class CustomerController extends Controller
         $arr['official_balance'] = $official['balance'];
         $arr['cash_balance'] = $cash['balance'];
         $arr['merged_balance'] = $mergedBalance;
+        $arr['official_balance_bf'] = $official['balance_bf'];
+        $arr['cash_balance_bf'] = $cash['balance_bf'];
+        $arr['merged_balance_bf'] = $mergedBalanceBf;
         $arr['official_purchases'] = $official['purchases'];
         $arr['cash_purchases'] = $cash['purchases'];
         $arr['total_purchases'] = $totalPurchases;
@@ -797,43 +1218,50 @@ class CustomerController extends Controller
         $arr['cash_adjustments'] = $cash['adjustments'];
         $arr['total_adjustments'] = $totalAdjustments;
 
-        // Current active balance based on requested channel
+        // Current active balance based on requested channel (ALWAYS entire all-time!)
         if ($channel === 'official') {
             $arr['current_balance'] = $official['balance'];
+            $arr['balance_bf'] = $official['balance_bf'];
             $arr['opening_debt'] = $official['opening'];
             $arr['purchases'] = $official['purchases'];
             $arr['paid'] = $official['total_paid'];
             $arr['adjustments'] = $official['adjustments'];
             unset(
                 $arr['cash_balance'],
+                $arr['cash_balance_bf'],
                 $arr['cash_purchases'],
                 $arr['cash_paid'],
                 $arr['cash_adjustments'],
                 $arr['cash_opening_debt'],
                 $arr['merged_balance'],
+                $arr['merged_balance_bf'],
                 $arr['total_purchases'],
                 $arr['total_paid'],
                 $arr['total_adjustments']
             );
         } elseif ($channel === 'cash') {
             $arr['current_balance'] = $cash['balance'];
+            $arr['balance_bf'] = $cash['balance_bf'];
             $arr['opening_debt'] = $cash['opening'];
             $arr['purchases'] = $cash['purchases'];
             $arr['paid'] = $cash['total_paid'];
             $arr['adjustments'] = $cash['adjustments'];
             unset(
                 $arr['official_balance'],
+                $arr['official_balance_bf'],
                 $arr['official_purchases'],
                 $arr['official_paid'],
                 $arr['official_adjustments'],
                 $arr['official_opening_debt'],
                 $arr['merged_balance'],
+                $arr['merged_balance_bf'],
                 $arr['total_purchases'],
                 $arr['total_paid'],
                 $arr['total_adjustments']
             );
         } else {
             $arr['current_balance'] = $mergedBalance;
+            $arr['balance_bf'] = $mergedBalanceBf;
             $arr['opening_debt'] = round($official['opening'] + $cash['opening'], 2);
             $arr['purchases'] = $totalPurchases;
             $arr['paid'] = $totalPaid;

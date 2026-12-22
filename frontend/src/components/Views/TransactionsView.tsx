@@ -6,10 +6,13 @@ import {
   AllTransactionsResponse,
   Customer,
   CustomerPayment,
+  Transaction,
 } from '../../types';
 import { CustomerLedgerModal } from '../Customers/CustomerLedgerModal';
 import { AlterBalanceModal } from '../Customers/AlterBalanceModal';
 import { PaymentVoucherModal } from '../Customers/PaymentVoucherModal';
+import { EditSaleModal } from './EditSaleModal';
+import { EditPaymentOrEntryModal } from '../Transactions/EditPaymentOrEntryModal';
 import {
   Search,
   Refresh,
@@ -20,6 +23,8 @@ import {
   WarningTriangle,
   Eye,
   Key,
+  EditPencil,
+  Trash,
 } from 'iconoir-react';
 import { formatCustomerBalance } from '../../utils/customerBalance';
 
@@ -64,11 +69,20 @@ const formatNaira = (amount: number): string =>
 export const TransactionsView: React.FC = () => {
   const {
     systemScope,
+    currentUser,
     customers,
+    products,
     sales,
     customerPayments,
     openReceipt,
+    updateSale,
+    deleteSale,
+    deleteCustomerPayment,
+    deleteLedgerEntry,
+    requestAdminAuth,
   } = useERP();
+
+  const isAdmin = currentUser.role === 'admin';
 
   // Strictly separated channel switcher (ONLY rendered in merged / Admin scope)
   const [mergedChannel, setMergedChannel] = useState<'official' | 'cash'>('official');
@@ -86,10 +100,9 @@ export const TransactionsView: React.FC = () => {
   const [customerFilter, setCustomerFilter] = useState<string>('ALL');
   const [paymentMethodFilter, setPaymentMethodFilter] = useState<string>('ALL');
   const [statusFilter, setStatusFilter] = useState<string>('ALL');
-  const [datePreset, setDatePreset] = useState<DatePreset>('month');
-  const initialRange = useMemo(() => getPresetDates('month'), []);
-  const [fromDate, setFromDate] = useState<string>(initialRange.from);
-  const [toDate, setToDate] = useState<string>(initialRange.to);
+  const [datePreset, setDatePreset] = useState<DatePreset>('all');
+  const [fromDate, setFromDate] = useState<string>('');
+  const [toDate, setToDate] = useState<string>('');
 
   // Pagination
   const [page, setPage] = useState<number>(1);
@@ -100,10 +113,13 @@ export const TransactionsView: React.FC = () => {
   const [isLoading, setIsLoading] = useState<boolean>(false);
   const [errorMsg, setErrorMsg] = useState<string | null>(null);
 
-  // Drill-down modals
+  // Drill-down & edit modals
   const [selectedCustomerForLedger, setSelectedCustomerForLedger] = useState<Customer | null>(null);
   const [alteringCustomer, setAlteringCustomer] = useState<Customer | null>(null);
   const [selectedVoucher, setSelectedVoucher] = useState<CustomerPayment | null>(null);
+  const [editingSale, setEditingSale] = useState<Transaction | null>(null);
+  const [editingEntryItem, setEditingEntryItem] = useState<AllTransactionItem | null>(null);
+  const [loadingRowId, setLoadingRowId] = useState<string | null>(null);
 
   // Debounce search input
   useEffect(() => {
@@ -230,7 +246,10 @@ export const TransactionsView: React.FC = () => {
     total_collected: 0,
     total_unpaid_sales: 0,
     total_overrides_net: 0,
+    entire_net_balance: 0,
   };
+  const isDateFiltered = fromDate !== '' || toDate !== '';
+  const entireBalance = summary.entire_net_balance ?? 0;
 
   const handleOpenCustomerLedger = (customerId: string | null, customerName: string) => {
     if (!customerId) return;
@@ -247,10 +266,68 @@ export const TransactionsView: React.FC = () => {
     }
   };
 
-  const handleRowInspect = (row: AllTransactionItem) => {
+  const mapApiSaleToTransaction = (t: any): Transaction => {
+    const txChannel = String(t.channel || activeChannel).toLowerCase();
+    const isOfficialTx = txChannel === 'official';
+    const payable = parseFloat(t.payable_amount) || 0;
+    const paid = parseFloat(t.amount_paid) || 0;
+    const change = parseFloat(t.change_due) || 0;
+    const applied = Math.min(payable, Math.max(0, paid - change));
+    const debt = Math.max(0, Math.round((payable - applied) * 100) / 100);
+    return {
+      id: t.receipt_no ? String(t.receipt_no) : String(t.id),
+      sourceId: Number(t.id),
+      receiptNo: t.receipt_no ? String(t.receipt_no) : String(t.id),
+      channel: isOfficialTx ? 'official' : 'cash',
+      date: (t.date || '').substring(0, 10),
+      time: t.time || '12:00:00',
+      customerName: t.customer_name || 'Walk-in Customer',
+      customerId: t.customer_id ? String(t.customer_id) : undefined,
+      paymentMethod: (t.payment_method || (isOfficialTx ? 'BANK' : 'CASH')) as Transaction['paymentMethod'],
+      paymentChannel: isOfficialTx ? 'BANK' : 'CASH',
+      bankName: t.bank_name || undefined,
+      bankRefNo: t.bank_ref_no || undefined,
+      notes: t.notes || undefined,
+      settlementStatus: debt > 0.004 ? 'DEBT' : 'PAID',
+      isVat: isOfficialTx,
+      vatMode: isOfficialTx ? 'VAT' : 'NON_VAT',
+      amountPaid: paid,
+      debtAmount: debt,
+      changeDue: change,
+      cashierName: t.cashier_name || 'Cashier',
+      items: Array.isArray(t.items)
+        ? t.items.map((i: any) => ({
+            productId: String(i.product_id),
+            sku: i.sku || 'ITEM',
+            name: i.product_name || 'Product',
+            unitPrice: parseFloat(i.unit_price) || 0,
+            qty: parseFloat(i.quantity) || 1,
+            discountPercent: parseFloat(i.discount_percent) || 0,
+            vatRate: parseFloat(i.vat_rate) || 0,
+            total: parseFloat(i.total_price) || 0,
+            payable: parseFloat(i.payable_price) || 0,
+          }))
+        : [],
+      subtotal: parseFloat(t.subtotal) || 0,
+      vatTotal: parseFloat(t.vat_amount) || 0,
+      discountTotal: parseFloat(t.discount_amount) || 0,
+      grandTotal: payable,
+      status:
+        t.status === 'CANCELLED'
+          ? 'Cancelled'
+          : debt > 0.004
+          ? applied > 0
+            ? 'Partially Paid'
+            : 'Unpaid'
+          : 'Completed',
+    };
+  };
+
+  const handleRowInspect = async (row: AllTransactionItem) => {
     if (row.type === 'SALE') {
       const matchedSale = sales.find(
         (s) =>
+          (s.sourceId !== undefined && String(s.sourceId) === String(row.source_id)) ||
           String(s.id) === String(row.source_id) ||
           s.receiptNo === row.reference_no ||
           s.id === row.reference_no
@@ -259,8 +336,14 @@ export const TransactionsView: React.FC = () => {
         openReceipt(matchedSale);
         return;
       }
-      if (row.customer_id) {
-        handleOpenCustomerLedger(row.customer_id, row.customer_name);
+      setLoadingRowId(row.id);
+      try {
+        const remote = await apiClient.getTransaction(row.source_id);
+        openReceipt(mapApiSaleToTransaction(remote));
+      } catch (err: any) {
+        setErrorMsg(err?.message || 'Unable to load sale receipt.');
+      } finally {
+        setLoadingRowId(null);
       }
       return;
     }
@@ -298,6 +381,81 @@ export const TransactionsView: React.FC = () => {
     if (row.customer_id) {
       handleOpenCustomerLedger(row.customer_id, row.customer_name);
     }
+  };
+
+  const handleEditRow = async (row: AllTransactionItem) => {
+    if (row.status === 'CANCELLED') return;
+    if (row.sub_type === 'BALANCE_ALTERATION') return;
+
+    if (row.type === 'SALE') {
+      setLoadingRowId(row.id);
+      setErrorMsg(null);
+      try {
+        const remote = await apiClient.getTransaction(row.source_id);
+        setEditingSale(mapApiSaleToTransaction(remote));
+      } catch (err: any) {
+        const fallback = sales.find(
+          (s) =>
+            (s.sourceId !== undefined && String(s.sourceId) === String(row.source_id)) ||
+            s.receiptNo === row.reference_no ||
+            s.id === row.reference_no
+        );
+        if (fallback) {
+          setEditingSale(fallback);
+        } else {
+          setErrorMsg(err?.message || 'Unable to load sale details for editing.');
+        }
+      } finally {
+        setLoadingRowId(null);
+      }
+      return;
+    }
+
+    setEditingEntryItem(row);
+  };
+
+  const handleDeleteRow = (row: AllTransactionItem) => {
+    if (!isAdmin) return;
+    if (row.status === 'CANCELLED' || row.sub_type === 'BALANCE_ALTERATION') return;
+
+    if (row.type === 'SALE') {
+      requestAdminAuth({
+        title: 'Void & Delete Sale Transaction',
+        description: `Invoice ${row.reference_no} • ${row.customer_name} (${formatNaira(row.amount)})`,
+        warning:
+          'Voiding this sale restores deducted warehouse stock, reverses any production allocations, and removes its debt from the customer ledger.',
+        onConfirm: async () => {
+          await deleteSale(String(row.source_id));
+          await fetchTransactions();
+        },
+      });
+      return;
+    }
+
+    if (row.type === 'PAYMENT') {
+      requestAdminAuth({
+        title: 'Delete Customer Payment',
+        description: `Payment ${row.reference_no} • ${row.customer_name} (${formatNaira(row.amount)})`,
+        warning:
+          'Deleting this payment permanently removes the receipt and reconciles the customer balance.',
+        onConfirm: async () => {
+          await deleteCustomerPayment(String(row.source_id));
+          await fetchTransactions();
+        },
+      });
+      return;
+    }
+
+    requestAdminAuth({
+      title: 'Delete Ledger Entry',
+      description: `${row.reference_no} • ${row.customer_name}`,
+      warning:
+        'Deleting this balance override / adjustment entry removes it permanently and recalculates the customer ledger.',
+      onConfirm: async () => {
+        await deleteLedgerEntry(String(row.source_id));
+        await fetchTransactions();
+      },
+    });
   };
 
   const handleExportCsv = () => {
@@ -512,36 +670,59 @@ export const TransactionsView: React.FC = () => {
         </div>
 
         <div className="px-4 py-3">
-          <div className="text-[11px] font-medium text-slate-500">Sales Invoiced</div>
+          <div className="text-[11px] font-medium text-slate-500">
+            Sales / Purchases {isDateFiltered ? '(Period)' : ''}
+          </div>
           <div className="font-mono text-base font-semibold text-slate-900 mt-0.5 tabular-nums">
             {formatNaira(summary.total_sales_amount)}
           </div>
-          <div className="text-[11px] text-slate-400 mt-0.5">Active invoiced orders</div>
+          <div className="text-[11px] text-slate-400 mt-0.5">
+            {isDateFiltered ? 'Filtered date range' : 'All invoiced orders'}
+          </div>
         </div>
 
         <div className="px-4 py-3">
-          <div className="text-[11px] font-medium text-slate-500">Total Collected</div>
+          <div className="text-[11px] font-medium text-slate-500">
+            Payments Collected {isDateFiltered ? '(Period)' : ''}
+          </div>
           <div className="font-mono text-base font-semibold text-emerald-700 mt-0.5 tabular-nums">
             {formatNaira(summary.total_collected)}
           </div>
-          <div className="text-[11px] text-slate-400 mt-0.5">Spot sales + debt receipts</div>
+          <div className="text-[11px] text-slate-400 mt-0.5">
+            {isDateFiltered ? 'Filtered date range' : 'Spot sales + debt receipts'}
+          </div>
         </div>
 
         <div className="px-4 py-3">
-          <div className="text-[11px] font-medium text-slate-500">Unpaid on Sales</div>
+          <div className="text-[11px] font-medium text-slate-500">
+            Unpaid on Sales {isDateFiltered ? '(Period)' : ''}
+          </div>
           <div className="font-mono text-base font-semibold text-rose-700 mt-0.5 tabular-nums">
             {formatNaira(summary.total_unpaid_sales)}
           </div>
           <div className="text-[11px] text-slate-400 mt-0.5">Credit portion of invoices</div>
         </div>
 
-        <div className="px-4 py-3 col-span-2 md:col-span-4 lg:col-span-1">
-          <div className="text-[11px] font-medium text-slate-500">Overrides / Adj Net</div>
-          <div className="font-mono text-base font-semibold text-amber-900 mt-0.5 tabular-nums">
-            {formatCustomerBalance(summary.total_overrides_net)}
+        <div className="px-4 py-3 col-span-2 md:col-span-4 lg:col-span-1 bg-slate-50/60">
+          <div className="text-[11px] font-medium text-slate-600">
+            Total Balance (Entire)
+          </div>
+          <div
+            className={`font-mono text-base font-semibold mt-0.5 tabular-nums ${
+              entireBalance > 0.004
+                ? 'text-rose-700'
+                : entireBalance < -0.004
+                ? 'text-emerald-700'
+                : 'text-slate-700'
+            }`}
+          >
+            {formatCustomerBalance(entireBalance)}{' '}
+            <span className="text-[11px] font-sans font-medium">
+              {entireBalance > 0.004 ? '(Debt)' : entireBalance < -0.004 ? '(Advance)' : '(Cleared)'}
+            </span>
           </div>
           <div className="text-[11px] text-slate-400 mt-0.5">
-            {summary.overrides_count} override/adjustment rows
+            {selectedCustomerObj ? 'Customer entire all-time balance' : 'Entire ledger all-time balance'}
           </div>
         </div>
       </div>
@@ -924,14 +1105,42 @@ export const TransactionsView: React.FC = () => {
                       </td>
 
                       <td className="py-2.5 px-3 text-right whitespace-nowrap print:hidden">
-                        <button
-                          type="button"
-                          onClick={() => handleRowInspect(row)}
-                          className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded transition-colors cursor-pointer"
-                        >
-                          <Eye className="w-3 h-3" />
-                          <span>{row.type === 'SALE' ? 'Receipt' : row.type === 'PAYMENT' ? 'Voucher' : 'Ledger'}</span>
-                        </button>
+                        <div className="inline-flex items-center justify-end gap-1">
+                          <button
+                            type="button"
+                            onClick={() => handleRowInspect(row)}
+                            disabled={loadingRowId === row.id}
+                            className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-slate-700 bg-slate-100 hover:bg-slate-200 border border-slate-200 rounded transition-colors cursor-pointer disabled:opacity-50"
+                          >
+                            <Eye className="w-3 h-3" />
+                            <span>{row.type === 'SALE' ? 'Receipt' : row.type === 'PAYMENT' ? 'Voucher' : 'Ledger'}</span>
+                          </button>
+
+                          {!isCancelled && row.sub_type !== 'BALANCE_ALTERATION' && (
+                            <button
+                              type="button"
+                              onClick={() => handleEditRow(row)}
+                              disabled={loadingRowId === row.id}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-amber-900 bg-amber-50 hover:bg-amber-100 border border-amber-200 rounded transition-colors cursor-pointer disabled:opacity-50"
+                              title={isAdmin ? 'Edit transaction' : 'Edit transaction (Admin PIN required)'}
+                            >
+                              <EditPencil className="w-3 h-3" />
+                              <span>Edit</span>
+                            </button>
+                          )}
+
+                          {isAdmin && !isCancelled && row.sub_type !== 'BALANCE_ALTERATION' && (
+                            <button
+                              type="button"
+                              onClick={() => handleDeleteRow(row)}
+                              className="inline-flex items-center gap-1 px-2 py-1 text-[11px] font-medium text-rose-700 bg-rose-50 hover:bg-rose-100 border border-rose-200 rounded transition-colors cursor-pointer"
+                              title="Admin Only: Delete / Void transaction"
+                            >
+                              <Trash className="w-3 h-3" />
+                              <span>Delete</span>
+                            </button>
+                          )}
+                        </div>
                       </td>
                     </tr>
                   );
@@ -1015,6 +1224,28 @@ export const TransactionsView: React.FC = () => {
       <PaymentVoucherModal
         voucher={selectedVoucher}
         onClose={() => setSelectedVoucher(null)}
+      />
+
+      {/* Full Edit Sale Modal (Anyone with Admin PIN; Admin directly) */}
+      {editingSale && (
+        <EditSaleModal
+          sale={editingSale}
+          customers={customers}
+          products={products}
+          onClose={() => setEditingSale(null)}
+          onSave={async (saleId, updated, pin) => {
+            await updateSale(saleId, updated, pin);
+            await fetchTransactions();
+          }}
+        />
+      )}
+
+      {/* Full Edit Payment / Override Entry Modal (Anyone with Admin PIN; Admin directly) */}
+      <EditPaymentOrEntryModal
+        item={editingEntryItem}
+        activeChannel={activeChannel}
+        onSuccess={fetchTransactions}
+        onClose={() => setEditingEntryItem(null)}
       />
     </div>
   );

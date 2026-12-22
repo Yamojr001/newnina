@@ -86,7 +86,11 @@ Route::middleware(['auth:sanctum'])->group(function () {
 
         Route::get('/customers/{id}/ledger', [CustomerController::class, 'ledger']);
         Route::get('/ledger-entries', [CustomerController::class, 'allLedgerEntries']);
+        Route::put('/ledger-entries/{id}', [CustomerController::class, 'updateLedgerEntry']);
+        Route::delete('/ledger-entries/{id}', [CustomerController::class, 'deleteLedgerEntry']);
         Route::get('/customer-payments', [CustomerController::class, 'allCustomerPayments']);
+        Route::put('/customer-payments/{id}', [CustomerController::class, 'updatePayment']);
+        Route::delete('/customer-payments/{id}', [CustomerController::class, 'deletePayment']);
         Route::post('/customers/payment', [CustomerController::class, 'recordPayment']);
         Route::post('/customers/add-debt', [CustomerController::class, 'addDebt']);
 

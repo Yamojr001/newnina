@@ -195,6 +195,7 @@ export interface SaleCartItem {
 
 export interface Transaction {
   id: string; // e.g. "INV-8921" or "#SL-8921"
+  sourceId?: number;
   receiptNo: string; // e.g. "#NP-2023-99421"
   channel?: 'OFFICIAL' | 'CASH' | 'official' | 'cash';
   date: string;
@@ -202,8 +203,11 @@ export interface Transaction {
   customerName: string;
   customerId?: string;
   vatNumber?: string;
-  paymentMethod: 'CASH' | 'BANK' | 'CREDIT';
+  paymentMethod: 'CASH' | 'BANK' | 'CHEQUE' | 'CREDIT';
   paymentChannel?: 'CASH' | 'BANK';
+  bankName?: string;
+  bankRefNo?: string;
+  notes?: string;
   settlementStatus?: 'PAID' | 'DEBT';
   isVat?: boolean;
   vatMode?: 'VAT' | 'NON_VAT';
@@ -441,5 +445,6 @@ export interface AllTransactionsResponse {
     total_collected: number;
     total_unpaid_sales: number;
     total_overrides_net: number;
+    entire_net_balance?: number;
   };
 }
