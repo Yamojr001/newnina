@@ -7,6 +7,7 @@ import { EditCustomerModal } from '../Customers/EditCustomerModal';
 import { RecordPaymentModal } from '../Customers/RecordPaymentModal';
 import { CustomerLedgerModal } from '../Customers/CustomerLedgerModal';
 import { AlterBalanceModal } from '../Customers/AlterBalanceModal';
+import { MergeCustomersModal } from '../Customers/MergeCustomersModal';
 import { PaymentVoucherModal } from '../Customers/PaymentVoucherModal';
 import { Plus, Search, Trash, EditPencil, Lock, Key, Bank, Coins, Network } from 'iconoir-react';
 import { appliedSalePayment } from '../../utils/saleAccounting';
@@ -62,6 +63,7 @@ export const CustomersView: React.FC = () => {
 
   // Modals state
   const [showAddModal, setShowAddModal] = useState(false);
+  const [showMergeModal, setShowMergeModal] = useState(false);
   const [editingCustomer, setEditingCustomer] = useState<Customer | null>(null);
   const [selectedCustomerForLedgerModal, setSelectedCustomerForLedgerModal] = useState<Customer | null>(null);
   const [alteringCustomer, setAlteringCustomer] = useState<Customer | null>(null);
@@ -285,13 +287,24 @@ export const CustomersView: React.FC = () => {
           </p>
         </div>
 
-        <button
-          onClick={() => setShowAddModal(true)}
-          className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium rounded transition-colors flex items-center gap-1.5 cursor-pointer"
-        >
-          <Plus className="w-3.5 h-3.5" />
-          <span>Register Customer</span>
-        </button>
+        <div className="flex items-center gap-2">
+          <button
+            type="button"
+            onClick={() => setShowMergeModal(true)}
+            className="px-3 py-1.5 bg-white hover:bg-slate-50 text-slate-700 border border-slate-200 text-xs font-medium rounded transition-colors cursor-pointer"
+            title="Merge two duplicate customer accounts into one"
+          >
+            Merge Duplicates
+          </button>
+
+          <button
+            onClick={() => setShowAddModal(true)}
+            className="px-3 py-1.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium rounded transition-colors flex items-center gap-1.5 cursor-pointer"
+          >
+            <Plus className="w-3.5 h-3.5" />
+            <span>Register Customer</span>
+          </button>
+        </div>
       </div>
 
       {/* KPI Cards Bar */}
@@ -671,6 +684,27 @@ export const CustomersView: React.FC = () => {
         isOpen={Boolean(alteringCustomer)}
         customer={alteringCustomer}
         onClose={() => setAlteringCustomer(null)}
+      />
+
+      <MergeCustomersModal
+        isOpen={showMergeModal}
+        onClose={() => setShowMergeModal(false)}
+        onSuccess={() => {
+          if (isDateFiltered) {
+            apiClient
+              .getCustomers({
+                from_date: fromDate || undefined,
+                to_date: toDate || undefined,
+              })
+              .then((rows: any[]) => {
+                if (!Array.isArray(rows)) return;
+                const map: Record<string, any> = {};
+                for (const r of rows) map[String(r.id)] = r;
+                setPeriodMetricsMap(map);
+              })
+              .catch(() => {});
+          }
+        }}
       />
     </div>
   );

@@ -212,6 +212,11 @@ interface ERPContextType {
   // Sales & Customers
   deleteSale: (saleId: string) => Promise<void>;
   deleteCustomer: (customerId: string) => void;
+  mergeCustomers: (
+    targetCustomerId: string,
+    duplicateCustomerId: string,
+    adminPin?: string
+  ) => Promise<{ message: string; moved: { transactions: number; payments: number; ledger_entries: number } }>;
 
   // Production & Expenses & Reports & Users
   deleteProductionBatch: (batchId: string) => void;
@@ -4021,6 +4026,23 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     });
   };
 
+  const mergeCustomers = async (
+    targetCustomerId: string,
+    duplicateCustomerId: string,
+    adminPin?: string
+  ) => {
+    const res = await apiClient.mergeCustomers(targetCustomerId, duplicateCustomerId, adminPin);
+    setCustomers(prev => prev.filter(c => String(c.id) !== String(duplicateCustomerId)));
+    await syncBackendData();
+    logAuditEvent({
+      action: 'MERGE_CUSTOMER',
+      category: 'CUSTOMERS',
+      priority: 'HIGH',
+      details: res.message || `Merged customer #${duplicateCustomerId} into #${targetCustomerId}.`
+    });
+    return { message: res.message, moved: res.moved };
+  };
+
   const deleteCustomer = (customerId: string) => {
     const target = customers.find(c => c.id === customerId);
     setCustomers(prev => prev.map(c => c.id === customerId ? { 
@@ -4789,6 +4811,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
         deleteInventoryRecord,
         deleteSale,
         deleteCustomer,
+        mergeCustomers,
         deleteProductionBatch,
         deleteExpense,
         deleteReport,

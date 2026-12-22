@@ -6,6 +6,7 @@ use App\Http\Controllers\Controller;
 use App\Models\Customer;
 use App\Models\CustomerLedgerEntry;
 use App\Models\CustomerPayment;
+use App\Models\Transaction;
 use App\Models\SystemSetting;
 use App\Models\AuditLog;
 use App\Models\User;
@@ -115,6 +116,139 @@ class CustomerController extends Controller
         $customer->update(['status' => 'ARCHIVED']);
 
         return response()->json(['message' => 'Customer archived successfully.']);
+    }
+
+    /**
+     * Atomically merge a duplicate customer account into a primary (standout) customer account.
+     * - Reassigns all transactions, customer_payments, and customer_ledger_entries from duplicate -> target
+     *   while strictly preserving each row's channel ('official' stays 'official', 'cash' stays 'cash').
+     * - Combines official_opening_debt and cash_opening_debt independently onto target.
+     * - Fills blank profile fields (phone, company, tin, address) on target from duplicate.
+     * - Zeroes duplicate's opening debts and archives duplicate so it disappears from all active directories.
+     * - Admin passes directly; non-admin managers require a valid server-verified Admin PIN.
+     */
+    public function mergeDuplicates(Request $request): JsonResponse
+    {
+        $user = $request->user();
+        $activeChannel = $request->attributes->get('channel', 'official');
+
+        $adminPin = $request->input('admin_pin');
+        if (!AdminPinVerifier::authorizeEdit($user, is_string($adminPin) ? $adminPin : null)) {
+            return response()->json([
+                'message' => 'Valid Admin Authorization PIN is required to merge customer accounts.',
+            ], 403);
+        }
+
+        $validated = $request->validate([
+            'target_customer_id' => 'required|integer|different:duplicate_customer_id|exists:customers,id',
+            'duplicate_customer_id' => 'required|integer|exists:customers,id',
+            'admin_pin' => 'sometimes|nullable|string|max:128',
+        ]);
+
+        return DB::transaction(function () use ($validated, $user, $request, $activeChannel) {
+            $locked = Customer::query()
+                ->whereIn('id', [$validated['target_customer_id'], $validated['duplicate_customer_id']])
+                ->orderBy('id')
+                ->lockForUpdate()
+                ->get()
+                ->keyBy('id');
+
+            /** @var Customer|null $target */
+            $target = $locked->get((int) $validated['target_customer_id']);
+            /** @var Customer|null $duplicate */
+            $duplicate = $locked->get((int) $validated['duplicate_customer_id']);
+
+            if (!$target || !$duplicate) {
+                return response()->json(['message' => 'One or both customers could not be found.'], 404);
+            }
+
+            if ($target->status === 'ARCHIVED' || $duplicate->status === 'ARCHIVED') {
+                return response()->json(['message' => 'Both customers must be active accounts before merging.'], 422);
+            }
+
+            $targetOfficialBefore = $this->computeChannelMetrics($target, 'official')['balance'];
+            $targetCashBefore = $this->computeChannelMetrics($target, 'cash')['balance'];
+            $dupOfficialBefore = $this->computeChannelMetrics($duplicate, 'official')['balance'];
+            $dupCashBefore = $this->computeChannelMetrics($duplicate, 'cash')['balance'];
+
+            // 1. Reassign ALL channel-isolated records from duplicate -> target (channel column NEVER modified!)
+            $movedTransactions = Transaction::query()
+                ->where('customer_id', $duplicate->id)
+                ->update([
+                    'customer_id' => $target->id,
+                    'customer_name' => $target->name,
+                ]);
+
+            $movedPayments = CustomerPayment::query()
+                ->where('customer_id', $duplicate->id)
+                ->update([
+                    'customer_id' => $target->id,
+                    'customer_name' => $target->name,
+                ]);
+
+            $movedLedgerEntries = CustomerLedgerEntry::query()
+                ->where('customer_id', $duplicate->id)
+                ->update([
+                    'customer_id' => $target->id,
+                    'customer_name' => $target->name,
+                ]);
+
+            // 2. Combine opening debts strictly per channel (official + official, cash + cash)
+            $target->official_opening_debt = round(
+                (float) $target->official_opening_debt + (float) $duplicate->official_opening_debt,
+                2
+            );
+            $target->cash_opening_debt = round(
+                (float) $target->cash_opening_debt + (float) $duplicate->cash_opening_debt,
+                2
+            );
+
+            // 3. Preserve missing contact/profile metadata from duplicate
+            if (empty(trim((string) $target->phone)) && !empty(trim((string) $duplicate->phone))) {
+                $target->phone = $duplicate->phone;
+            }
+            if (empty(trim((string) $target->company)) && !empty(trim((string) $duplicate->company))) {
+                $target->company = $duplicate->company;
+            }
+            if (empty(trim((string) $target->tin)) && !empty(trim((string) $duplicate->tin))) {
+                $target->tin = $duplicate->tin;
+            }
+            if (empty(trim((string) $target->address)) && !empty(trim((string) $duplicate->address))) {
+                $target->address = $duplicate->address;
+            }
+            $target->save();
+
+            // 4. Zero out duplicate's opening debts and archive it so it vanishes from all active lists
+            $duplicateName = $duplicate->name;
+            $duplicateId = $duplicate->id;
+            $duplicate->official_opening_debt = 0;
+            $duplicate->cash_opening_debt = 0;
+            $duplicate->status = 'ARCHIVED';
+            $duplicate->save();
+
+            // 5. Write audit log entry
+            AuditLog::create([
+                'channel' => $activeChannel === 'cash' ? 'cash' : 'official',
+                'user_id' => $user->id ?? null,
+                'username' => $user->name ?? 'Admin',
+                'action' => 'MERGE_CUSTOMER',
+                'module' => 'CUSTOMERS',
+                'description' => "Merged duplicate customer '#{$duplicateId} {$duplicateName}' into primary customer '#{$target->id} {$target->name}'. Moved {$movedTransactions} invoice(s), {$movedPayments} payment(s), {$movedLedgerEntries} ledger entry(ies). Official balance: ₦" . number_format($targetOfficialBefore, 2) . " + ₦" . number_format($dupOfficialBefore, 2) . "; Cash balance: ₦" . number_format($targetCashBefore, 2) . " + ₦" . number_format($dupCashBefore, 2) . ".",
+                'ip_address' => $request->ip(),
+                'user_agent' => $request->userAgent(),
+            ]);
+
+            return response()->json([
+                'message' => "Merged \"{$duplicateName}\" into \"{$target->name}\" successfully.",
+                'customer' => $this->computeCustomerMetrics($target->fresh(), $activeChannel),
+                'duplicate_id' => $duplicateId,
+                'moved' => [
+                    'transactions' => $movedTransactions,
+                    'payments' => $movedPayments,
+                    'ledger_entries' => $movedLedgerEntries,
+                ],
+            ]);
+        });
     }
 
     /**

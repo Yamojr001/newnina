@@ -310,6 +310,21 @@ class ApiClient {
     return this.request(`/customers/${id}`, { method: 'DELETE' });
   }
 
+  public async mergeCustomers(
+    targetCustomerId: number | string,
+    duplicateCustomerId: number | string,
+    adminPin?: string
+  ): Promise<{ message: string; customer: any; duplicate_id: number; moved: { transactions: number; payments: number; ledger_entries: number } }> {
+    return this.request('/customers/merge', {
+      method: 'POST',
+      body: JSON.stringify({
+        target_customer_id: Number(targetCustomerId),
+        duplicate_customer_id: Number(duplicateCustomerId),
+        ...(adminPin ? { admin_pin: adminPin } : {}),
+      }),
+    });
+  }
+
   public async getAllLedgerEntries() {
     return this.request('/ledger-entries');
   }
