@@ -24,7 +24,8 @@ import {
   Bank,
   Coins,
   Network,
-  Key
+  Key,
+  List
 } from 'iconoir-react';
 import { NinaBrandLogo } from '../Common/NinaBrandLogo';
 import { ChangePasswordModal } from '../Auth/ChangePasswordModal';
@@ -42,6 +43,7 @@ interface NavItem {
 const NAV_ITEMS: NavItem[] = [
   { id: 'dashboard', label: 'Dashboard', icon: ViewGrid, permission: 'view_dashboard', category: 'OPERATIONS' },
   { id: 'sales', label: 'Invoice', icon: Cart, permission: 'view_sales', category: 'OPERATIONS', badgeKey: 'cartItems' },
+  { id: 'transactions', label: 'All Transactions', icon: List, permission: 'view_sales', category: 'OPERATIONS' },
   { id: 'pickup', label: 'Pick-Up Manifest', icon: Truck, permission: 'view_sales', category: 'OPERATIONS' },
   { id: 'production', label: 'Production Batching', icon: Industry, permission: 'view_production', category: 'OPERATIONS', badgeKey: 'productionToday' },
   { id: 'inventory', label: 'Stock Inventory', icon: Box, permission: 'view_inventory', category: 'OPERATIONS', badgeKey: 'lowStock' },

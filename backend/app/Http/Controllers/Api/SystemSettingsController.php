@@ -8,15 +8,19 @@ use App\Models\AuditLog;
 use App\Models\ChannelSequence;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
+use Illuminate\Support\Facades\Cache;
 use Illuminate\Support\Facades\DB;
 
 class SystemSettingsController extends Controller
 {
-    public function getSettings(): JsonResponse
+    public function getSettings(Request $request): JsonResponse
     {
         $settings = SystemSetting::getSettings();
         $settings->setAttribute('official_invoice_next_number', ChannelSequence::nextNumber('official'));
         $settings->setAttribute('cash_invoice_next_number', ChannelSequence::nextNumber('cash'));
+        if ($request->user() && $request->user()->role === 'admin') {
+            $settings->setAttribute('admin_edit_pin', (string) Cache::get('nina_admin_edit_pin', env('ADMIN_EDIT_PIN', 'NINA26')));
+        }
         return response()->json(['settings' => $settings]);
     }
 
@@ -78,6 +82,7 @@ class SystemSettingsController extends Controller
             'cash_invoice_prefix' => 'nullable|string|max:20',
             'official_invoice_next_number' => 'nullable|integer|min:1',
             'cash_invoice_next_number' => 'nullable|integer|min:1',
+            'admin_edit_pin' => 'nullable|string|min:4|max:32',
         ]);
 
         $settings = SystemSetting::getSettings();
@@ -96,6 +101,10 @@ class SystemSettingsController extends Controller
 
             if (isset($validated['cash_invoice_next_number'])) {
                 ChannelSequence::setNextNumber('cash', (int) $validated['cash_invoice_next_number']);
+            }
+
+            if (!empty($validated['admin_edit_pin'])) {
+                Cache::forever('nina_admin_edit_pin', strtoupper(trim($validated['admin_edit_pin'])));
             }
         });
 

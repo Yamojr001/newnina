@@ -7,6 +7,7 @@ import { TopHeader } from './components/Navigation/TopHeader';
 import { LoginView } from './components/Auth/LoginView';
 import { DashboardView } from './components/Views/DashboardView';
 import { SalesPOSView } from './components/Views/SalesPOSView';
+import { TransactionsView } from './components/Views/TransactionsView';
 import { PickupManifestView } from './components/Views/PickupManifestView';
 import { ProductionView } from './components/Views/ProductionView';
 import { InventoryView } from './components/Views/InventoryView';
@@ -31,6 +32,7 @@ const TAB_PERMISSIONS: Record<ViewTab, Permission> = {
   dashboard: 'view_dashboard',
   dashboard_details: 'view_dashboard',
   sales: 'view_sales',
+  transactions: 'view_sales',
   pickup: 'view_sales',
   customers: 'view_customers',
   discounts: 'view_customers',
@@ -117,6 +119,7 @@ const MainAppContent: React.FC = () => {
               <>
                 {(activeTab === 'dashboard' || activeTab === 'dashboard_details') && <DashboardView />}
                 {activeTab === 'sales' && <SalesPOSView />}
+                {activeTab === 'transactions' && <TransactionsView />}
                 {activeTab === 'pickup' && <PickupManifestView />}
                 {activeTab === 'customers' && <CustomersView />}
                 {activeTab === 'discounts' && <MonthlyDiscountsView />}

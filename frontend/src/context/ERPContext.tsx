@@ -54,6 +54,7 @@ export type ViewTab =
   | 'dashboard' 
   | 'dashboard_details'
   | 'sales' 
+  | 'transactions'
   | 'pickup'
   | 'customers'
   | 'discounts'
@@ -79,6 +80,7 @@ interface ERPContextType {
   refreshSystemSettings: () => Promise<void>;
   toggleBalanceLock: (target: 'official' | 'cash' | 'both', lock: boolean) => Promise<void>;
   alterCustomerBalance: (customerId: string, channel: 'official' | 'cash', newOpeningDebt: number, reason: string) => Promise<any>;
+  setAbsoluteCustomerBalance: (customerId: string, channel: 'official' | 'cash', targetNetBalance: number, adminPin: string, notes?: string) => Promise<any>;
 
   // Auth & Security RBAC
   isAuthenticated: boolean;
@@ -669,6 +671,24 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       console.error('[ERPContext] Failed to alter customer balance:', e);
       throw e;
     }
+  };
+
+  const setAbsoluteCustomerBalance = async (
+    customerId: string,
+    channel: 'official' | 'cash',
+    targetNetBalance: number,
+    adminPin: string,
+    notes?: string
+  ) => {
+    const res = await apiClient.setAbsoluteCustomerBalance(customerId, channel, targetNetBalance, adminPin, notes);
+    await syncBackendData();
+    logAuditEvent({
+      action: 'ABSOLUTE_BALANCE_OVERRIDE',
+      category: 'FINANCE',
+      priority: 'CRITICAL',
+      details: `Admin override for customer financial track initiation [${channel}] for customer #${customerId} — new net balance: ${targetNetBalance >= 0 ? '+' : '-'}₦${Math.abs(targetNetBalance).toLocaleString('en-NG', { minimumFractionDigits: 2 })}.`
+    });
+    return res;
   };
 
   const setSystemScope = (scope: SystemScope) => {
@@ -1421,17 +1441,25 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
           email: c.email || undefined,
           address: c.address || undefined,
           openingDebt: parseFloat(c.opening_debt) || 0,
-          official_opening_debt: parseFloat(c.official_opening_debt) || 0,
-          cash_opening_debt: parseFloat(c.cash_opening_debt) || 0,
-          official_balance: parseFloat(c.official_balance) || 0,
-          cash_balance: parseFloat(c.cash_balance) || 0,
-          merged_balance: parseFloat(c.merged_balance) || 0,
-          official_purchases: parseFloat(c.official_purchases) || 0,
-          cash_purchases: parseFloat(c.cash_purchases) || 0,
-          total_purchases: parseFloat(c.total_purchases) || 0,
-          official_paid: parseFloat(c.official_paid) || 0,
-          cash_paid: parseFloat(c.cash_paid) || 0,
-          total_paid: parseFloat(c.total_paid) || 0,
+          official_opening_debt: c.official_opening_debt !== undefined ? parseFloat(c.official_opening_debt) || 0 : undefined,
+          cash_opening_debt: c.cash_opening_debt !== undefined ? parseFloat(c.cash_opening_debt) || 0 : undefined,
+          official_balance: c.official_balance !== undefined ? parseFloat(c.official_balance) || 0 : undefined,
+          cash_balance: c.cash_balance !== undefined ? parseFloat(c.cash_balance) || 0 : undefined,
+          merged_balance: c.merged_balance !== undefined ? parseFloat(c.merged_balance) || 0 : undefined,
+          current_balance: c.current_balance !== undefined ? parseFloat(c.current_balance) || 0 : undefined,
+          official_purchases: c.official_purchases !== undefined ? parseFloat(c.official_purchases) || 0 : undefined,
+          cash_purchases: c.cash_purchases !== undefined ? parseFloat(c.cash_purchases) || 0 : undefined,
+          total_purchases: c.total_purchases !== undefined ? parseFloat(c.total_purchases) || 0 : undefined,
+          purchases: c.purchases !== undefined ? parseFloat(c.purchases) || 0 : undefined,
+          official_paid: c.official_paid !== undefined ? parseFloat(c.official_paid) || 0 : undefined,
+          cash_paid: c.cash_paid !== undefined ? parseFloat(c.cash_paid) || 0 : undefined,
+          total_paid: c.total_paid !== undefined ? parseFloat(c.total_paid) || 0 : undefined,
+          paid: c.paid !== undefined ? parseFloat(c.paid) || 0 : undefined,
+          official_adjustments: c.official_adjustments !== undefined ? parseFloat(c.official_adjustments) || 0 : undefined,
+          cash_adjustments: c.cash_adjustments !== undefined ? parseFloat(c.cash_adjustments) || 0 : undefined,
+          total_adjustments: c.total_adjustments !== undefined ? parseFloat(c.total_adjustments) || 0 : undefined,
+          adjustments: c.adjustments !== undefined ? parseFloat(c.adjustments) || 0 : undefined,
+          hasBackendMetrics: true,
           createdAt: c.created_at ? c.created_at.split('T')[0] : new Date().toISOString().split('T')[0]
         }));
         setCustomers(mappedCust.sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' })));
@@ -1497,9 +1525,13 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
           const cleanRecNo = (/-\d{8}-/i.test(rawRecNo)) ? String(t.id) : rawRecNo;
           const displayId = cleanRecNo;
 
+          const txChannel = String(t.channel || '').toLowerCase();
+          const isOfficialTx = txChannel === 'official' || (!txChannel && (t.payment_channel === 'BANK' || t.payment_method === 'BANK' || t.payment_method === 'CHEQUE' || parseFloat(t.vat_amount) > 0));
+
           return {
             id: displayId,
             receiptNo: cleanRecNo,
+            channel: (txChannel === 'cash' ? 'cash' : (txChannel === 'official' ? 'official' : (isOfficialTx ? 'official' : 'cash'))) as 'official' | 'cash',
             customerName: t.customer_name || 'Walk-in Customer',
             customerId: t.customer_id ? String(t.customer_id) : undefined,
             date: t.date || (t.created_at ? t.created_at.split('T')[0] : new Date().toISOString().split('T')[0]),
@@ -1526,13 +1558,13 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
               parseFloat(t.change_due) || 0
             ),
             changeDue: parseFloat(t.change_due) || 0,
-            paymentMethod: t.payment_method || 'CASH',
-            paymentChannel: (t.payment_channel || (t.payment_method === 'BANK' ? 'BANK' : 'CASH')) as 'BANK' | 'CASH',
+            paymentMethod: t.payment_method || (isOfficialTx ? 'BANK' : 'CASH'),
+            paymentChannel: (isOfficialTx ? 'BANK' : 'CASH') as 'BANK' | 'CASH',
             settlementStatus: ['PARTIAL', 'PARTIALLY_PAID', 'UNPAID', 'DEBT'].includes(String(t.settlement_status || '').toUpperCase())
               ? 'DEBT'
               : 'PAID',
-            isVat: t.is_vat ?? (parseFloat(t.vat_amount) > 0 || t.payment_channel === 'BANK' || t.payment_method === 'BANK'),
-            vatMode: t.vat_mode || (t.payment_channel === 'BANK' || t.payment_method === 'BANK' ? 'VAT' : 'NON_VAT'),
+            isVat: isOfficialTx,
+            vatMode: isOfficialTx ? 'VAT' : 'NON_VAT',
             cashierName: t.cashier_name || 'System Admin',
             status: t.status === 'COMPLETED' ? 'Completed' : (t.status === 'UNPAID' ? 'Unpaid' : (t.status === 'PARTIALLY_PAID' ? 'Partially Paid' : (t.status || 'Completed'))),
             vatNumber: t.vat_number || undefined,
@@ -2213,6 +2245,27 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
 
     const activeMode = targetVatMode || (systemScope === 'official' ? 'VAT' : (systemScope === 'cash' ? 'NON_VAT' : (systemScope === 'merged' ? 'ALL' : currentUser.vatMode)));
 
+    // Use authoritative backend MySQL balance when available and no unsynced offline mutations are pending.
+    // Official and Cash balances are computed independently in MySQL and never cross-matched.
+    const hasPendingCustMutations = offlineQueue.some(m =>
+      ['transaction', 'customer_payment', 'add_debt'].includes(m.entity_type) &&
+      String(m.payload?.customer_id || '') === String(customerId)
+    );
+    if (cust.hasBackendMetrics && !hasPendingCustMutations) {
+      if (activeMode === 'VAT' && cust.official_balance !== undefined) {
+        return Math.round(cust.official_balance * 100) / 100;
+      }
+      if (activeMode === 'NON_VAT' && cust.cash_balance !== undefined) {
+        return Math.round(cust.cash_balance * 100) / 100;
+      }
+      if (activeMode === 'ALL' && cust.merged_balance !== undefined) {
+        return Math.round(cust.merged_balance * 100) / 100;
+      }
+      if (cust.current_balance !== undefined) {
+        return Math.round(cust.current_balance * 100) / 100;
+      }
+    }
+
     const isCust = (recCustId?: string, recCustName?: string) => {
       if (recCustId && recCustId === customerId) return true;
       if (recCustName) {
@@ -2494,6 +2547,8 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       amount,
       notes,
       date: entryDate
+    }).then(() => {
+      syncBackendData().catch(() => {});
     }).catch(err => {
       console.warn('[ApiClient] Failed to persist opening debt balance:', err);
       queueIfBackendUnavailable(err, {
@@ -2591,6 +2646,8 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       referenceNo: data.referenceNo || receiptNo,
       notes: data.notes,
       date: paymentDate
+    }).then(() => {
+      syncBackendData().catch(() => {});
     }).catch(err => {
       console.warn('[ApiClient] Failed to record payment:', err);
       queueIfBackendUnavailable(err, {
@@ -3062,6 +3119,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
             : entry
         ));
         await refreshSystemSettings();
+        syncBackendData().catch(() => {});
       } else {
         setOfflineSyncError('The backend saved the sale but did not return its official invoice number. Refresh the sales list before printing.');
       }
@@ -3141,6 +3199,9 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     } catch (err) {
       console.warn('[ERPContext] Save edit pin failed:', err);
     }
+    if (currentUser.role === 'admin' && settings.pin) {
+      apiClient.updateSystemSettings({ admin_edit_pin: settings.pin }).catch(() => {});
+    }
     logAuditEvent({
       action: 'PIN_SETTINGS_UPDATE',
       category: 'SECURITY',
@@ -3157,6 +3218,9 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       localStorage.setItem('nina_admin_edit_pin_settings', JSON.stringify(updated));
     } catch (err) {
       console.warn('[ERPContext] Save dynamic pin failed:', err);
+    }
+    if (currentUser.role === 'admin') {
+      apiClient.updateSystemSettings({ admin_edit_pin: newPin }).catch(() => {});
     }
     logAuditEvent({
       action: 'PIN_REGENERATE_DYNAMIC',
@@ -4631,6 +4695,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
         refreshSystemSettings,
         toggleBalanceLock,
         alterCustomerBalance,
+        setAbsoluteCustomerBalance,
         nextInvoiceNumber,
         setNextInvoiceNumber,
         nextCashInvoiceNumber,

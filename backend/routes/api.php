@@ -39,8 +39,10 @@ Route::middleware(['auth:sanctum'])->group(function () {
     Route::post('/settings/toggle-lock', [SystemSettingsController::class, 'toggleLock']);
     Route::put('/settings', [SystemSettingsController::class, 'updateSettings']);
 
-    // Customer Balance Alteration (with Admin lock enforcement)
+    // Customer Balance Alteration & Absolute Balance Override (strictly channel-scoped)
     Route::post('/customers/{id}/alter-balance', [CustomerController::class, 'alterBalance'])
+        ->middleware('channel');
+    Route::post('/customers/{id}/absolute-balance', [CustomerController::class, 'setAbsoluteBalance'])
         ->middleware('channel');
 
     // Channel-Scoped Route Group
@@ -89,6 +91,7 @@ Route::middleware(['auth:sanctum'])->group(function () {
         Route::post('/customers/add-debt', [CustomerController::class, 'addDebt']);
 
         // Transactions & POS
+        Route::get('/all-transactions', [TransactionController::class, 'allTransactions']);
         Route::get('/transactions', [TransactionController::class, 'index']);
         Route::get('/transactions/{id}', [TransactionController::class, 'show']);
         Route::post('/transactions', [TransactionController::class, 'processSale']);

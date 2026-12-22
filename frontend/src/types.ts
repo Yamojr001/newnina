@@ -69,12 +69,20 @@ export interface Customer {
   official_balance?: number;
   cash_balance?: number;
   merged_balance?: number;
+  current_balance?: number;
   official_purchases?: number;
   cash_purchases?: number;
   total_purchases?: number;
+  purchases?: number;
   official_paid?: number;
   cash_paid?: number;
   total_paid?: number;
+  paid?: number;
+  official_adjustments?: number;
+  cash_adjustments?: number;
+  total_adjustments?: number;
+  adjustments?: number;
+  hasBackendMetrics?: boolean;
   notes?: string;
   isDeleted?: boolean;
   deletedAt?: string;
@@ -89,14 +97,14 @@ export interface CustomerLedgerEntry {
   channel?: 'official' | 'cash';
   date: string;
   time?: string;
-  type: 'PREVIOUS_DEBT' | 'CREDIT_SALE' | 'SALE_CREDIT' | 'PAYMENT' | 'ADJUSTMENT' | 'BALANCE_ALTERATION';
+  type: 'PREVIOUS_DEBT' | 'OPENING_BALANCE' | 'CREDIT_SALE' | 'SALE_CREDIT' | 'PAYMENT' | 'ADJUSTMENT' | 'BALANCE_ALTERATION' | 'BALANCE_OVERRIDE' | 'BALANCE_OVERRIDE_CLEAR';
   referenceNo: string; // e.g. "INV-1024", "PAY-5510", "OB-001"
   receiptNo?: string;
   description: string;
   debit: number; // money owed by customer (increases debt)
   credit: number; // money paid by customer (reduces debt)
   runningBalance?: number;
-  paymentMethod?: 'CASH' | 'BANK' | 'CHEQUE' | 'OTHER';
+  paymentMethod?: 'CASH' | 'BANK' | 'CHEQUE' | 'CREDIT' | 'OVERRIDE' | 'OTHER';
   bankName?: string;
   isVat?: boolean;
   vatMode?: 'VAT' | 'NON_VAT';
@@ -389,4 +397,49 @@ export interface AuditLogEntry {
   userAgent: string;
   details: string;
   metadata?: Record<string, any>;
+}
+
+export interface AllTransactionItem {
+  id: string;
+  source_id: number;
+  type: 'SALE' | 'PAYMENT' | 'BALANCE_OVERRIDE' | 'ADJUSTMENT';
+  sub_type?: string;
+  channel?: 'official' | 'cash';
+  date: string;
+  time: string;
+  reference_no: string;
+  customer_id: string | null;
+  customer_name: string;
+  payment_method: string;
+  bank_name?: string | null;
+  status: string;
+  settlement_status: string;
+  amount: number;
+  paid: number;
+  unpaid: number;
+  debit: number;
+  credit: number;
+  description: string;
+  notes?: string | null;
+  recorded_by: string;
+}
+
+export interface AllTransactionsResponse {
+  data: AllTransactionItem[];
+  meta: {
+    total: number;
+    page: number;
+    per_page: number;
+    last_page: number;
+  };
+  summary: {
+    total_count: number;
+    sales_count: number;
+    payments_count: number;
+    overrides_count: number;
+    total_sales_amount: number;
+    total_collected: number;
+    total_unpaid_sales: number;
+    total_overrides_net: number;
+  };
 }

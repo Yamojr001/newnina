@@ -313,10 +313,6 @@ class ApiClient {
     return this.request('/customer-payments');
   }
 
-  public async getCustomerLedger(customerId: number | string) {
-    return this.request(`/customers/${customerId}/ledger`);
-  }
-
   public async recordCustomerPayment(data: {
     customerId: number | string;
     amount: number;
@@ -360,8 +356,35 @@ class ApiClient {
   }
 
   // Transactions & POS
-  public async getTransactions() {
-    return this.request('/transactions');
+  public async getTransactions(limit = 1000) {
+    return this.request(`/transactions?limit=${limit}`);
+  }
+
+  public async getAllTransactions(params: {
+    search?: string;
+    type?: string;
+    customer_id?: string;
+    payment_method?: string;
+    status?: string;
+    channel_filter?: 'official' | 'cash' | 'all';
+    from_date?: string;
+    to_date?: string;
+    page?: number;
+    per_page?: number;
+  } = {}) {
+    const query = new URLSearchParams();
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && String(v).trim() !== '' && v !== 'ALL') {
+        query.set(k, String(v));
+      }
+    });
+    const qs = query.toString() ? `?${query.toString()}` : '';
+    return this.request(`/all-transactions${qs}`);
+  }
+
+  public async getCustomerLedger(customerId: string | number, channel?: 'official' | 'cash' | 'merged') {
+    const qs = channel ? `?channel=${encodeURIComponent(channel)}` : '';
+    return this.request(`/customers/${customerId}/ledger${qs}`);
   }
 
   public async processSale(saleData: {
@@ -639,6 +662,24 @@ class ApiClient {
         channel,
         new_opening_debt: newOpeningDebt,
         reason,
+      }),
+    });
+  }
+
+  public async setAbsoluteCustomerBalance(
+    customerId: string,
+    channel: 'official' | 'cash',
+    targetNetBalance: number,
+    adminPin: string,
+    notes?: string
+  ): Promise<{ message: string; previous_balance: number; new_balance: number; channel: string; entries: any[]; customer: any }> {
+    return this.request(`/customers/${customerId}/absolute-balance`, {
+      method: 'POST',
+      body: JSON.stringify({
+        channel,
+        target_net_balance: targetNetBalance,
+        admin_pin: adminPin,
+        notes: notes || undefined,
       }),
     });
   }

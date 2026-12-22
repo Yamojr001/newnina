@@ -50,8 +50,319 @@ class TransactionController extends Controller
             $query->where('status', $request->status);
         }
 
-        $limit = $request->integer('limit', 100);
+        $limit = min(max($request->integer('limit', 1000), 1), 5000);
         return response()->json($query->take($limit)->get());
+    }
+
+    /**
+     * Unified All-Customers Transactions feed (Sales Invoices + Customer Payments + Balance Overrides/Adjustments).
+     * Strictly scoped to active channel (official or cash) or merged (with optional channel_filter).
+     * Never mixes or cross-matches official and cash ledgers.
+     */
+    public function allTransactions(Request $request): JsonResponse
+    {
+        $activeChannel = $request->attributes->get('channel', 'official');
+        $channels = [$activeChannel];
+
+        if ($activeChannel === 'merged') {
+            $chanFilter = strtolower((string) $request->input('channel_filter', 'all'));
+            if ($chanFilter === 'official') {
+                $channels = ['official'];
+            } elseif ($chanFilter === 'cash') {
+                $channels = ['cash'];
+            } else {
+                $channels = ['official', 'cash'];
+            }
+        }
+
+        $typeFilter = strtoupper((string) $request->input('type', 'ALL'));
+        $customerId = $request->filled('customer_id') ? (int) $request->input('customer_id') : null;
+        $paymentMethod = strtoupper((string) $request->input('payment_method', 'ALL'));
+        $statusFilter = strtoupper((string) $request->input('status', 'ALL'));
+        $fromDate = $request->filled('from_date') ? substr((string) $request->input('from_date'), 0, 10) : null;
+        $toDate = $request->filled('to_date') ? substr((string) $request->input('to_date'), 0, 10) : null;
+        $search = trim((string) $request->input('search', ''));
+        $searchLower = mb_strtolower($search);
+
+        $rows = [];
+
+        // 1. Sales Invoices (`transactions`)
+        if (in_array($typeFilter, ['ALL', 'SALE'], true)) {
+            $txQuery = DB::table('transactions')
+                ->whereIn('channel', $channels);
+
+            if ($customerId) {
+                $txQuery->where('customer_id', $customerId);
+            }
+            if ($fromDate) {
+                $txQuery->where('date', '>=', $fromDate);
+            }
+            if ($toDate) {
+                $txQuery->where('date', '<=', $toDate);
+            }
+            if ($paymentMethod !== 'ALL') {
+                $txQuery->where('payment_method', $paymentMethod);
+            }
+
+            $txList = $txQuery->orderBy('date', 'desc')->orderBy('time', 'desc')->orderBy('id', 'desc')->get();
+
+            // Preload item counts for clean descriptions
+            $txIds = $txList->pluck('id')->all();
+            $itemCounts = empty($txIds)
+                ? collect()
+                : DB::table('sale_items')
+                    ->whereIn('transaction_id', $txIds)
+                    ->select('transaction_id', DB::raw('COUNT(*) as cnt'))
+                    ->groupBy('transaction_id')
+                    ->pluck('cnt', 'transaction_id');
+
+            foreach ($txList as $tx) {
+                $isCancelled = in_array(strtoupper((string) $tx->status), ['CANCELLED', 'VOIDED'], true);
+                $payable = round((float) $tx->payable_amount, 2);
+                $rawApplied = max(0.0, (float) $tx->amount_paid - (float) $tx->change_due);
+                $appliedPaid = round(min($rawApplied, $payable), 2);
+                $debtPart = $isCancelled ? 0.0 : round(max(0.0, $payable - $appliedPaid), 2);
+                $settlement = $isCancelled
+                    ? 'CANCELLED'
+                    : ($debtPart <= 0.004 ? 'SETTLED' : ($appliedPaid > 0 ? 'PARTIAL' : 'UNPAID'));
+
+                if ($statusFilter !== 'ALL' && $settlement !== $statusFilter) {
+                    continue;
+                }
+
+                $cnt = (int) ($itemCounts[$tx->id] ?? 0);
+                $desc = "Sales Invoice ({$cnt} " . ($cnt === 1 ? 'item' : 'items') . ")";
+                if ($tx->bank_name) {
+                    $desc .= " — {$tx->bank_name}";
+                }
+
+                $row = [
+                    'id' => "sale-{$tx->id}",
+                    'source_id' => (int) $tx->id,
+                    'type' => 'SALE',
+                    'channel' => $tx->channel,
+                    'date' => substr((string) $tx->date, 0, 10),
+                    'time' => $tx->time ?: '00:00:00',
+                    'reference_no' => $tx->receipt_no,
+                    'customer_id' => $tx->customer_id ? (string) $tx->customer_id : null,
+                    'customer_name' => $tx->customer_name ?: 'Walk-in Customer',
+                    'payment_method' => strtoupper((string) $tx->payment_method),
+                    'bank_name' => $tx->bank_name,
+                    'status' => $isCancelled ? 'CANCELLED' : 'COMPLETED',
+                    'settlement_status' => $settlement,
+                    'amount' => $payable,
+                    'paid' => $isCancelled ? 0.0 : $appliedPaid,
+                    'unpaid' => $debtPart,
+                    'debit' => $isCancelled ? 0.0 : $payable,
+                    'credit' => $isCancelled ? 0.0 : $appliedPaid,
+                    'description' => $desc,
+                    'notes' => $tx->notes,
+                    'recorded_by' => $tx->cashier_name ?: 'Cashier',
+                ];
+
+                if ($searchLower !== '' && !$this->matchesTransactionSearch($row, $searchLower)) {
+                    continue;
+                }
+                $rows[] = $row;
+            }
+        }
+
+        // 2. Customer Debt Payments (`customer_payments`)
+        if (in_array($typeFilter, ['ALL', 'PAYMENT'], true) && in_array($statusFilter, ['ALL', 'SETTLED', 'COMPLETED'], true)) {
+            $payQuery = DB::table('customer_payments')
+                ->whereIn('channel', $channels);
+
+            if ($customerId) {
+                $payQuery->where('customer_id', $customerId);
+            }
+            if ($fromDate) {
+                $payQuery->where('date', '>=', $fromDate);
+            }
+            if ($toDate) {
+                $payQuery->where('date', '<=', $toDate);
+            }
+            if ($paymentMethod !== 'ALL') {
+                $payQuery->where('payment_method', $paymentMethod);
+            }
+
+            $payList = $payQuery->orderBy('date', 'desc')->orderBy('time', 'desc')->orderBy('id', 'desc')->get();
+            foreach ($payList as $p) {
+                $amt = round((float) $p->amount, 2);
+                $desc = "Debt Payment Received ({$p->payment_method})" . ($p->bank_name ? " — {$p->bank_name}" : '');
+                $row = [
+                    'id' => "pay-{$p->id}",
+                    'source_id' => (int) $p->id,
+                    'type' => 'PAYMENT',
+                    'channel' => $p->channel,
+                    'date' => substr((string) $p->date, 0, 10),
+                    'time' => $p->time ?: '00:00:00',
+                    'reference_no' => $p->payment_no,
+                    'customer_id' => $p->customer_id ? (string) $p->customer_id : null,
+                    'customer_name' => $p->customer_name ?: 'Customer',
+                    'payment_method' => strtoupper((string) $p->payment_method),
+                    'bank_name' => $p->bank_name,
+                    'status' => 'COMPLETED',
+                    'settlement_status' => 'SETTLED',
+                    'amount' => $amt,
+                    'paid' => $amt,
+                    'unpaid' => 0.0,
+                    'debit' => 0.0,
+                    'credit' => $amt,
+                    'description' => $desc,
+                    'notes' => $p->notes,
+                    'recorded_by' => $p->received_by ?: 'Finance',
+                ];
+
+                if ($searchLower !== '' && !$this->matchesTransactionSearch($row, $searchLower)) {
+                    continue;
+                }
+                $rows[] = $row;
+            }
+        }
+
+        // 3. Balance Overrides & Manual Ledger Adjustments (`customer_ledger_entries`)
+        if (in_array($typeFilter, ['ALL', 'BALANCE_OVERRIDE', 'ADJUSTMENT'], true) && in_array($statusFilter, ['ALL', 'OVERRIDE', 'COMPLETED'], true)) {
+            $ledgTypes = $typeFilter === 'BALANCE_OVERRIDE'
+                ? ['BALANCE_OVERRIDE', 'BALANCE_OVERRIDE_CLEAR']
+                : ($typeFilter === 'ADJUSTMENT'
+                    ? ['ADJUSTMENT', 'PREVIOUS_DEBT', 'BALANCE_ALTERATION']
+                    : ['BALANCE_OVERRIDE', 'BALANCE_OVERRIDE_CLEAR', 'ADJUSTMENT', 'PREVIOUS_DEBT', 'BALANCE_ALTERATION']);
+
+            $ledgQuery = DB::table('customer_ledger_entries')
+                ->whereIn('channel', $channels)
+                ->whereIn('type', $ledgTypes);
+
+            if ($customerId) {
+                $ledgQuery->where('customer_id', $customerId);
+            }
+            if ($fromDate) {
+                $ledgQuery->where('date', '>=', $fromDate);
+            }
+            if ($toDate) {
+                $ledgQuery->where('date', '<=', $toDate);
+            }
+            if ($paymentMethod !== 'ALL' && $paymentMethod !== 'OVERRIDE') {
+                $ledgQuery->where('payment_method', $paymentMethod);
+            }
+
+            $ledgList = $ledgQuery->orderBy('date', 'desc')->orderBy('time', 'desc')->orderBy('id', 'desc')->get();
+            foreach ($ledgList as $l) {
+                $isOverride = in_array($l->type, ['BALANCE_OVERRIDE', 'BALANCE_OVERRIDE_CLEAR'], true);
+                $debit = $l->type === 'BALANCE_ALTERATION' ? 0.0 : round((float) $l->debit, 2);
+                $credit = $l->type === 'BALANCE_ALTERATION' ? 0.0 : round((float) $l->credit, 2);
+                $row = [
+                    'id' => "ledg-{$l->id}",
+                    'source_id' => (int) $l->id,
+                    'type' => $isOverride ? 'BALANCE_OVERRIDE' : 'ADJUSTMENT',
+                    'sub_type' => $l->type,
+                    'channel' => $l->channel,
+                    'date' => substr((string) $l->date, 0, 10),
+                    'time' => $l->time ?: '00:00:00',
+                    'reference_no' => $l->reference_no,
+                    'customer_id' => $l->customer_id ? (string) $l->customer_id : null,
+                    'customer_name' => $l->customer_name ?: 'Customer',
+                    'payment_method' => strtoupper((string) ($l->payment_method ?: 'OVERRIDE')),
+                    'bank_name' => $l->bank_name,
+                    'status' => 'COMPLETED',
+                    'settlement_status' => 'OVERRIDE',
+                    'amount' => max($debit, $credit),
+                    'paid' => $credit,
+                    'unpaid' => $debit,
+                    'debit' => $debit,
+                    'credit' => $credit,
+                    'description' => $l->description ?: 'Balance adjustment',
+                    'notes' => $l->notes,
+                    'recorded_by' => $l->recorded_by ?: 'Admin',
+                ];
+
+                if ($searchLower !== '' && !$this->matchesTransactionSearch($row, $searchLower)) {
+                    continue;
+                }
+                $rows[] = $row;
+            }
+        }
+
+        // Sort all rows newest-first
+        usort($rows, function ($a, $b) {
+            $cmp = strcmp($b['date'] . ' ' . $b['time'], $a['date'] . ' ' . $a['time']);
+            if ($cmp !== 0) return $cmp;
+            return $b['source_id'] <=> $a['source_id'];
+        });
+
+        // Compute summary over full filtered result set
+        $summary = [
+            'total_count' => count($rows),
+            'sales_count' => 0,
+            'payments_count' => 0,
+            'overrides_count' => 0,
+            'total_sales_amount' => 0.0,
+            'total_collected' => 0.0,
+            'total_unpaid_sales' => 0.0,
+            'total_overrides_net' => 0.0,
+        ];
+
+        foreach ($rows as $r) {
+            if ($r['type'] === 'SALE') {
+                $summary['sales_count']++;
+                if ($r['status'] !== 'CANCELLED') {
+                    $summary['total_sales_amount'] += $r['amount'];
+                    $summary['total_collected'] += $r['paid'];
+                    $summary['total_unpaid_sales'] += $r['unpaid'];
+                }
+            } elseif ($r['type'] === 'PAYMENT') {
+                $summary['payments_count']++;
+                $summary['total_collected'] += $r['amount'];
+            } else {
+                $summary['overrides_count']++;
+                $summary['total_overrides_net'] += ($r['debit'] - $r['credit']);
+            }
+        }
+        $summary['total_sales_amount'] = round($summary['total_sales_amount'], 2);
+        $summary['total_collected'] = round($summary['total_collected'], 2);
+        $summary['total_unpaid_sales'] = round($summary['total_unpaid_sales'], 2);
+        $summary['total_overrides_net'] = round($summary['total_overrides_net'], 2);
+
+        // Paginate
+        $page = max(1, $request->integer('page', 1));
+        $perPage = min(max($request->integer('per_page', 50), 10), 200);
+        $total = count($rows);
+        $lastPage = max(1, (int) ceil($total / $perPage));
+        $page = min($page, $lastPage);
+        $offset = ($page - 1) * $perPage;
+        $paged = array_slice($rows, $offset, $perPage);
+
+        // Strip channel label in standalone single-channel portals for strict zero-channel disclosure
+        if ($activeChannel !== 'merged') {
+            $paged = array_map(function ($r) {
+                unset($r['channel']);
+                return $r;
+            }, $paged);
+        }
+
+        return response()->json([
+            'data' => array_values($paged),
+            'meta' => [
+                'total' => $total,
+                'page' => $page,
+                'per_page' => $perPage,
+                'last_page' => $lastPage,
+            ],
+            'summary' => $summary,
+        ]);
+    }
+
+    private function matchesTransactionSearch(array $row, string $needle): bool
+    {
+        $haystack = mb_strtolower(implode(' ', [
+            $row['reference_no'] ?? '',
+            $row['customer_name'] ?? '',
+            $row['description'] ?? '',
+            $row['notes'] ?? '',
+            $row['recorded_by'] ?? '',
+            $row['bank_name'] ?? '',
+            $row['payment_method'] ?? '',
+        ]));
+        return str_contains($haystack, $needle);
     }
 
     public function show(Request $request, $id): JsonResponse

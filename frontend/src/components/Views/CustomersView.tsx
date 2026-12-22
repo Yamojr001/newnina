@@ -129,19 +129,53 @@ export const CustomersView: React.FC = () => {
         ? (cust.cash_opening_debt !== undefined ? cust.cash_opening_debt : 0)
         : ((cust.official_opening_debt !== undefined ? cust.official_opening_debt : (cust.openingDebt || 0)) + (cust.cash_opening_debt || 0));
 
-      const balanceBroughtForward = effectiveOpeningDebt + purchasesBefore - (spotPaidBefore + paymentsBefore);
-      // Net Account Balance balances: Balance B/F + Purchases - Paid = Net Balance
-      const accountBalance = balanceBroughtForward + totalPurchase - totalPaidInInterval;
+      const isDefaultFullYear = fromDate === `${currentYear}-01-01` && toDate === `${currentYear}-12-31`;
 
-      // Official & Cash balances for merged breakdown
+      // Official & Cash balances (strictly independent per channel, authoritative from MySQL)
       const officialBal = getCustomerDebtBalance(cust.id, 'VAT');
       const cashBal = getCustomerDebtBalance(cust.id, 'NON_VAT');
       const mergedBal = Math.round((officialBal + cashBal) * 100) / 100;
 
+      const authoritativeBalance = systemScope === 'official'
+        ? officialBal
+        : systemScope === 'cash'
+        ? cashBal
+        : mergedBal;
+
+      const authoritativePurchases = cust.hasBackendMetrics && isDefaultFullYear
+        ? (systemScope === 'official'
+            ? (cust.official_purchases ?? cust.purchases ?? totalPurchase)
+            : systemScope === 'cash'
+            ? (cust.cash_purchases ?? cust.purchases ?? totalPurchase)
+            : (cust.total_purchases ?? cust.purchases ?? totalPurchase))
+        : totalPurchase;
+
+      const authoritativePaid = cust.hasBackendMetrics && isDefaultFullYear
+        ? (systemScope === 'official'
+            ? (cust.official_paid ?? cust.paid ?? totalPaidInInterval)
+            : systemScope === 'cash'
+            ? (cust.cash_paid ?? cust.paid ?? totalPaidInInterval)
+            : (cust.total_paid ?? cust.paid ?? totalPaidInInterval))
+        : totalPaidInInterval;
+
+      const adjustmentsAmt = systemScope === 'official'
+        ? (cust.official_adjustments ?? cust.adjustments ?? 0)
+        : systemScope === 'cash'
+        ? (cust.cash_adjustments ?? cust.adjustments ?? 0)
+        : (cust.total_adjustments ?? cust.adjustments ?? 0);
+
+      const balanceBroughtForward = cust.hasBackendMetrics && isDefaultFullYear
+        ? Math.round((effectiveOpeningDebt + adjustmentsAmt) * 100) / 100
+        : (effectiveOpeningDebt + purchasesBefore - (spotPaidBefore + paymentsBefore));
+
+      const accountBalance = cust.hasBackendMetrics
+        ? authoritativeBalance
+        : (balanceBroughtForward + totalPurchase - totalPaidInInterval);
+
       return {
         ...cust,
-        totalPurchase,
-        amountPaidInInterval: totalPaidInInterval,
+        totalPurchase: authoritativePurchases,
+        amountPaidInInterval: authoritativePaid,
         balanceBroughtForward,
         accountBalance,
         official_balance: officialBal,
@@ -474,11 +508,11 @@ export const CustomersView: React.FC = () => {
                           <button
                             onClick={() => setAlteringCustomer(cust)}
                             className="px-2 py-1 bg-amber-50 hover:bg-amber-100 text-amber-900 rounded text-[11px] font-medium transition-colors border border-amber-200 cursor-pointer flex items-center gap-1"
-                            title="Alter customer opening balance / card"
+                            title="Set absolute current balance (Admin PIN) or alter opening balance"
                           >
                             <span>Alter Bal</span>
-                            {((systemScope === 'official' && systemSettings.official_balance_locked) ||
-                              (systemScope === 'cash' && systemSettings.cash_balance_locked)) && (
+                            {((systemScope === 'official' && systemSettings?.official_balance_locked) ||
+                              (systemScope === 'cash' && systemSettings?.cash_balance_locked)) && (
                               <Lock className="w-2.5 h-2.5 text-amber-700 shrink-0" />
                             )}
                           </button>

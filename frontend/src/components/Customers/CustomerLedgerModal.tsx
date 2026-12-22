@@ -1,124 +1,185 @@
-import React, { useState } from 'react';
-import { Customer } from '../../types';
+import React, { useState, useEffect, useCallback } from 'react';
+import { Customer, CustomerLedgerEntry } from '../../types';
 import { useERP } from '../../context/ERPContext';
+import { apiClient } from '../../services/apiClient';
 import { AlterBalanceModal } from './AlterBalanceModal';
-import { Printer, Lock, Key, Check } from 'iconoir-react';
+import { Printer, Lock, Refresh } from 'iconoir-react';
 import { formatCustomerBalance } from '../../utils/customerBalance';
-import { appliedSalePayment } from '../../utils/saleAccounting';
 
 interface CustomerLedgerModalProps {
   customer: Customer | null;
   onClose: () => void;
 }
 
+interface RemoteLedgerPayload {
+  opening_debt: number;
+  purchases: number;
+  paid: number;
+  adjustments: number;
+  current_balance: number;
+  channel: 'official' | 'cash' | 'merged';
+  ledger: Array<{
+    id: string;
+    channel: 'official' | 'cash';
+    date: string;
+    time?: string;
+    type: string;
+    reference_no: string;
+    description: string;
+    debit: number;
+    credit: number;
+    running_balance: number;
+    payment_method?: string;
+    recorded_by?: string;
+    notes?: string | null;
+  }>;
+}
+
 export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ customer, onClose }) => {
-  const { getCustomerDebtBalance, getCustomerLedger, systemScope, systemSettings, sales, customerPayments, currentUser } = useERP();
+  const { getCustomerDebtBalance, getCustomerLedger, systemScope, systemSettings, customers } = useERP();
 
-  const [activeTab, setActiveTab] = useState<'AUTO' | 'OFFICIAL' | 'CASH' | 'MERGED'>('AUTO');
+  // Strictly keep Ledger 1 (Official) and Ledger 2 (Cash) separated — never mix two different channel ledgers
+  const [selectedMergedChannel, setSelectedMergedChannel] = useState<'official' | 'cash'>('official');
   const [showAlterModal, setShowAlterModal] = useState<boolean>(false);
+  const [remoteData, setRemoteData] = useState<RemoteLedgerPayload | null>(null);
+  const [isLoading, setIsLoading] = useState<boolean>(false);
 
-  if (!customer) return null;
+  const liveCustomer = customer ? (customers.find(c => c.id === customer.id) || customer) : null;
+  const activeChannel: 'official' | 'cash' =
+    systemScope === 'official'
+      ? 'official'
+      : systemScope === 'cash'
+      ? 'cash'
+      : selectedMergedChannel;
 
-  // Resolve effective channel filter - strictly lock if not in merged scope
-  const effectiveMode = systemScope === 'official'
-    ? 'VAT'
-    : systemScope === 'cash'
-    ? 'NON_VAT'
-    : (activeTab === 'OFFICIAL' ? 'VAT' : (activeTab === 'CASH' ? 'NON_VAT' : 'ALL'));
+  const effectiveMode: 'VAT' | 'NON_VAT' = activeChannel === 'official' ? 'VAT' : 'NON_VAT';
 
-  const bal = getCustomerDebtBalance(customer.id, effectiveMode);
-  const ledger = getCustomerLedger(customer.id, effectiveMode);
-
-  const officialBal = getCustomerDebtBalance(customer.id, 'VAT');
-  const cashBal = getCustomerDebtBalance(customer.id, 'NON_VAT');
-  const mergedBal = Math.round((officialBal + cashBal) * 100) / 100;
-
-  const officialOpening = customer.official_opening_debt !== undefined ? customer.official_opening_debt : (customer.openingDebt || 0);
-  const cashOpening = customer.cash_opening_debt !== undefined ? customer.cash_opening_debt : 0;
-  const mergedOpening = officialOpening + cashOpening;
-
-  const currentOpening = effectiveMode === 'VAT' ? officialOpening : (effectiveMode === 'NON_VAT' ? cashOpening : mergedOpening);
-
-  // Compute Purchases and Payments for this customer
-  const isCust = (recCustId?: string, recCustName?: string) => {
-    if (recCustId && recCustId === customer.id) return true;
-    if (recCustName) {
-      const lower = recCustName.toLowerCase();
-      if (lower === customer.name.toLowerCase()) return true;
-      if (customer.company && lower.includes(customer.company.toLowerCase())) return true;
+  const fetchLedger = useCallback(async () => {
+    if (!liveCustomer) return;
+    setIsLoading(true);
+    try {
+      const res: RemoteLedgerPayload = await apiClient.getCustomerLedger(
+        liveCustomer.id,
+        systemScope === 'merged' ? activeChannel : undefined
+      );
+      if (res && Array.isArray(res.ledger)) {
+        setRemoteData(res);
+      }
+    } catch (err) {
+      console.warn('[CustomerLedgerModal] Falling back to local ledger:', err);
+      setRemoteData(null);
+    } finally {
+      setIsLoading(false);
     }
-    return false;
-  };
+  }, [liveCustomer?.id, activeChannel, systemScope]);
 
-  const custSales = sales.filter(s => {
-    if ((s.status as string) === 'Cancelled' || (s.status as string) === 'CANCELLED') return false;
-    return isCust(s.customerId, s.customerName);
-  });
+  useEffect(() => {
+    if (liveCustomer) {
+      setRemoteData(null);
+      fetchLedger();
+    }
+  }, [liveCustomer?.id, activeChannel, fetchLedger]);
 
-  const officialSales = custSales.filter(s => s.vatMode === 'VAT' || s.isVat === true || s.paymentChannel === 'BANK');
-  const cashSales = custSales.filter(s => s.vatMode === 'NON_VAT' || (s.isVat === false && s.vatMode !== 'VAT' && s.paymentChannel !== 'BANK'));
+  if (!liveCustomer) return null;
 
-  const rawOfficialPurchases = officialSales.reduce((sum, s) => sum + (s.grandTotal || 0), 0);
-  const rawOfficialSpotPaid = officialSales.reduce((sum, s) =>
-    sum + appliedSalePayment(s.amountPaid, s.changeDue), 0
-  );
+  // Fallback local ledger if offline
+  const localLedger: CustomerLedgerEntry[] = getCustomerLedger(liveCustomer.id, effectiveMode);
+  const localBal = getCustomerDebtBalance(liveCustomer.id, effectiveMode);
 
-  const rawCashPurchases = cashSales.reduce((sum, s) => sum + (s.grandTotal || 0), 0);
-  const rawCashSpotPaid = cashSales.reduce((sum, s) =>
-    sum + appliedSalePayment(s.amountPaid, s.changeDue), 0
-  );
+  const officialBal = getCustomerDebtBalance(liveCustomer.id, 'VAT');
+  const cashBal = getCustomerDebtBalance(liveCustomer.id, 'NON_VAT');
 
-  const custPayments = customerPayments.filter(p => isCust(p.customerId, p.customerName));
-  const rawOfficialDirectPaid = custPayments
-    .filter(p => p.paymentMethod === 'BANK' || p.paymentMethod === 'CHEQUE' || p.vatMode === 'VAT' || p.channel === 'official')
-    .reduce((sum, p) => sum + (p.amount || 0), 0);
-  const rawCashDirectPaid = custPayments
-    .filter(p => p.paymentMethod === 'CASH' || p.vatMode === 'NON_VAT' || p.channel === 'cash')
-    .reduce((sum, p) => sum + (p.amount || 0), 0);
+  const currentOpening = remoteData !== null
+    ? Number(remoteData.opening_debt) || 0
+    : (activeChannel === 'official'
+        ? (liveCustomer.official_opening_debt ?? liveCustomer.openingDebt ?? 0)
+        : (liveCustomer.cash_opening_debt ?? 0));
 
-  const officialPurchases = customer.official_purchases !== undefined ? Number(customer.official_purchases) : rawOfficialPurchases;
-  const cashPurchases = customer.cash_purchases !== undefined ? Number(customer.cash_purchases) : rawCashPurchases;
+  const currentPurchases = remoteData !== null
+    ? Number(remoteData.purchases) || 0
+    : (activeChannel === 'official'
+        ? (liveCustomer.official_purchases ?? liveCustomer.purchases ?? 0)
+        : (liveCustomer.cash_purchases ?? liveCustomer.purchases ?? 0));
 
-  const officialTotalPaid = customer.official_paid !== undefined ? Number(customer.official_paid) : (rawOfficialSpotPaid + rawOfficialDirectPaid);
-  const cashTotalPaid = customer.cash_paid !== undefined ? Number(customer.cash_paid) : (rawCashSpotPaid + rawCashDirectPaid);
+  const currentPaid = remoteData !== null
+    ? Number(remoteData.paid) || 0
+    : (activeChannel === 'official'
+        ? (liveCustomer.official_paid ?? liveCustomer.paid ?? 0)
+        : (liveCustomer.cash_paid ?? liveCustomer.paid ?? 0));
 
-  const totalPurchases = customer.total_purchases !== undefined ? Number(customer.total_purchases) : (officialPurchases + cashPurchases);
-  const totalPaid = customer.total_paid !== undefined ? Number(customer.total_paid) : (officialTotalPaid + cashTotalPaid);
+  const currentAdjustments = remoteData !== null
+    ? Number(remoteData.adjustments) || 0
+    : (activeChannel === 'official'
+        ? (liveCustomer.official_adjustments ?? liveCustomer.adjustments ?? 0)
+        : (liveCustomer.cash_adjustments ?? liveCustomer.adjustments ?? 0));
 
-  const currentPurchases = effectiveMode === 'VAT' ? officialPurchases : (effectiveMode === 'NON_VAT' ? cashPurchases : totalPurchases);
-  const currentPaid = effectiveMode === 'VAT' ? officialTotalPaid : (effectiveMode === 'NON_VAT' ? cashTotalPaid : totalPaid);
+  const bal = remoteData !== null ? Number(remoteData.current_balance) || 0 : localBal;
 
-  const isTallied = Math.abs((currentOpening + currentPurchases - currentPaid) - bal) < 0.05;
+  const displayRows = remoteData !== null
+    ? remoteData.ledger.map(r => ({
+        id: r.id,
+        date: r.date,
+        referenceNo: r.reference_no,
+        type: r.type,
+        description: r.description,
+        notes: r.notes || undefined,
+        debit: Number(r.debit) || 0,
+        credit: Number(r.credit) || 0,
+        runningBalance: Number(r.running_balance) || 0,
+        recordedBy: r.recorded_by,
+      }))
+    : localLedger.map(e => ({
+        id: e.id,
+        date: e.date,
+        referenceNo: e.referenceNo,
+        type: e.type,
+        description: e.description,
+        notes: e.notes,
+        debit: e.debit || 0,
+        credit: e.credit || 0,
+        runningBalance: e.runningBalance ?? 0,
+        recordedBy: e.recordedBy,
+      }));
+
+  const isTallied = Math.abs((currentOpening + currentPurchases + currentAdjustments - currentPaid) - bal) < 0.05;
 
   return (
     <div className="fixed inset-0 bg-slate-950/50 backdrop-blur-xs flex items-center justify-center z-50 p-4">
       <div className="bg-white border border-slate-200 rounded-lg shadow-xl max-w-4xl w-full p-6 space-y-4 max-h-[90vh] flex flex-col">
         <div className="flex justify-between items-start pb-3 border-b border-slate-100">
           <div>
-            <div className="flex items-center gap-2">
-              <h3 className="font-semibold text-base text-slate-900">
-                Customer Ledger Statement: {customer.name}
-              </h3>
-            </div>
+            <h3 className="font-semibold text-base text-slate-900">
+              Customer Ledger Statement: {liveCustomer.name}
+            </h3>
             <p className="text-xs text-slate-500 mt-0.5">
-              {customer.company || 'Direct Account'} {customer.phone ? `• Tel: ${customer.phone}` : ''}
+              {liveCustomer.company || 'Direct Account'} {liveCustomer.phone ? `• Tel: ${liveCustomer.phone}` : ''}
             </p>
           </div>
 
           <div className="flex items-center gap-2">
             <button
-              onClick={() => setShowAlterModal(true)}
-              disabled={systemScope === 'merged' && currentUser.role !== 'admin'}
-              className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold rounded flex items-center gap-1.5 border border-amber-200 transition-colors cursor-pointer"
-              title="Alter Opening Balance or reconcile card"
+              type="button"
+              onClick={fetchLedger}
+              disabled={isLoading}
+              className="p-1.5 bg-slate-100 hover:bg-slate-200 text-slate-700 rounded border border-slate-200 transition-colors cursor-pointer disabled:opacity-50"
+              title="Refresh statement from server"
             >
-              <span>Alter Balance</span>
-              {((systemSettings.official_balance_locked && effectiveMode === 'VAT') ||
-                (systemSettings.cash_balance_locked && effectiveMode === 'NON_VAT')) && (
+              <Refresh className={`w-3.5 h-3.5 ${isLoading ? 'animate-spin' : ''}`} />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowAlterModal(true)}
+              className="px-2.5 py-1.5 bg-amber-50 hover:bg-amber-100 text-amber-900 text-xs font-semibold rounded flex items-center gap-1.5 border border-amber-200 transition-colors cursor-pointer"
+              title="Set absolute current balance or alter opening balance"
+            >
+              <span>Alter / Override Balance</span>
+              {((systemSettings?.official_balance_locked && activeChannel === 'official') ||
+                (systemSettings?.cash_balance_locked && activeChannel === 'cash')) && (
                 <Lock className="w-3 h-3 text-amber-700" />
               )}
             </button>
             <button
+              type="button"
               onClick={() => window.print()}
               className="px-2.5 py-1.5 bg-slate-100 hover:bg-slate-200 text-slate-800 text-xs font-medium rounded flex items-center gap-1.5 border border-slate-200 transition-colors cursor-pointer"
             >
@@ -126,6 +187,7 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ custom
               <span>Print</span>
             </button>
             <button
+              type="button"
               onClick={onClose}
               className="text-slate-400 hover:text-slate-700 text-xs font-semibold p-1 cursor-pointer"
             >
@@ -134,77 +196,43 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ custom
           </div>
         </div>
 
-        {/* Channel Statement Filter Tabs (Visible ONLY in Merged / Executive Scope) */}
-        {systemScope === 'merged' ? (
-          <div className="flex items-center gap-1 bg-slate-100 p-1 rounded border border-slate-200 text-xs font-medium">
-            <button
-              onClick={() => setActiveTab('MERGED')}
-              className={`px-3 py-1 rounded transition-all cursor-pointer ${
-                effectiveMode === 'ALL' ? 'bg-white text-slate-900 font-bold shadow-2xs' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Consolidated Statement
-            </button>
-            <button
-              onClick={() => setActiveTab('OFFICIAL')}
-              className={`px-3 py-1 rounded transition-all cursor-pointer ${
-                effectiveMode === 'VAT' ? 'bg-slate-900 text-white font-bold shadow-2xs' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Ledger 1
-            </button>
-            <button
-              onClick={() => setActiveTab('CASH')}
-              className={`px-3 py-1 rounded transition-all cursor-pointer ${
-                effectiveMode === 'NON_VAT' ? 'bg-slate-900 text-white font-bold shadow-2xs' : 'text-slate-600 hover:text-slate-900'
-              }`}
-            >
-              Ledger 2
-            </button>
-          </div>
-        ) : null}
-
-        {/* Customer Metrics Grid: Purchases, Paid, Opening Balance B/F, Net Debt */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-2.5">
-          {/* Card 1: Total Purchases */}
-          <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
-            <span className="text-[11px] font-medium text-slate-500 block">
-              Total Purchases
-            </span>
-            <div className="font-mono text-base font-semibold text-slate-900 mt-0.5">
-              ₦{currentPurchases.toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+        {/* Strictly Separate Ledger Tabs (Visible ONLY in Admin / Merged Scope) */}
+        {systemScope === 'merged' && (
+          <div className="flex items-center justify-between gap-2 bg-slate-100 p-1 rounded border border-slate-200 text-xs font-medium">
+            <div className="flex items-center gap-1">
+              <button
+                type="button"
+                onClick={() => setSelectedMergedChannel('official')}
+                className={`px-3 py-1.5 rounded transition-all cursor-pointer flex items-center gap-2 ${
+                  activeChannel === 'official' ? 'bg-slate-900 text-white font-semibold shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <span>Ledger 1 (INV)</span>
+                <span className={`font-mono text-[11px] ${activeChannel === 'official' ? 'text-slate-200' : 'text-slate-500'}`}>
+                  {formatCustomerBalance(officialBal, 2)}
+                </span>
+              </button>
+              <button
+                type="button"
+                onClick={() => setSelectedMergedChannel('cash')}
+                className={`px-3 py-1.5 rounded transition-all cursor-pointer flex items-center gap-2 ${
+                  activeChannel === 'cash' ? 'bg-amber-900 text-white font-semibold shadow-2xs' : 'text-slate-600 hover:text-slate-900'
+                }`}
+              >
+                <span>Ledger 2 (CSH)</span>
+                <span className={`font-mono text-[11px] ${activeChannel === 'cash' ? 'text-amber-100' : 'text-slate-500'}`}>
+                  {formatCustomerBalance(cashBal, 2)}
+                </span>
+              </button>
             </div>
-            {effectiveMode === 'ALL' ? (
-              <span className="text-[10px] text-slate-500 block mt-1 font-mono">
-                L1: ₦{officialPurchases.toLocaleString('en-NG', { maximumFractionDigits: 0 })} • L2: ₦{cashPurchases.toLocaleString('en-NG', { maximumFractionDigits: 0 })}
-              </span>
-            ) : (
-              <span className="text-[10px] text-slate-400 block mt-1">
-                Invoiced sales orders
-              </span>
-            )}
-          </div>
-
-          {/* Card 2: Total Payments */}
-          <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
-            <span className="text-[11px] font-medium text-slate-500 block">
-              Total Paid
+            <span className="text-[11px] text-slate-500 px-2 hidden sm:inline">
+              Separate channel ledgers — never cross-matched
             </span>
-            <div className="font-mono text-base font-semibold text-emerald-700 mt-0.5">
-              ₦{currentPaid.toLocaleString('en-NG', { minimumFractionDigits: 2 })}
-            </div>
-            {effectiveMode === 'ALL' ? (
-              <span className="text-[10px] text-slate-500 block mt-1 font-mono">
-                L1: ₦{officialTotalPaid.toLocaleString('en-NG', { maximumFractionDigits: 0 })} • L2: ₦{cashTotalPaid.toLocaleString('en-NG', { maximumFractionDigits: 0 })}
-              </span>
-            ) : (
-              <span className="text-[10px] text-slate-400 block mt-1">
-                Spot paid + debt receipts
-              </span>
-            )}
           </div>
+        )}
 
-          {/* Card 3: Opening Balance */}
+        {/* Customer Metrics Grid */}
+        <div className={`grid grid-cols-2 ${Math.abs(currentAdjustments) > 0.004 ? 'md:grid-cols-5' : 'md:grid-cols-4'} gap-2.5`}>
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
             <span className="text-[11px] font-medium text-slate-500 block">
               Opening Balance B/F
@@ -212,25 +240,56 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ custom
             <div className="font-mono text-base font-semibold text-slate-800 mt-0.5">
               {formatCustomerBalance(currentOpening)}
             </div>
-            {effectiveMode === 'ALL' ? (
-              <span className="text-[10px] text-slate-500 block mt-1 font-mono">
-                L1: {formatCustomerBalance(officialOpening, 0)} • L2: {formatCustomerBalance(cashOpening, 0)}
-              </span>
-            ) : (
-              <span className="text-[10px] text-slate-400 block mt-1">
-                Registered opening debt
-              </span>
-            )}
+            <span className="text-[10px] text-slate-400 block mt-1">
+              Registered opening balance
+            </span>
           </div>
 
-          {/* Card 4: Net Balance */}
           <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
-            <div className="flex items-center justify-between">
+            <span className="text-[11px] font-medium text-slate-500 block">
+              Total Purchases
+            </span>
+            <div className="font-mono text-base font-semibold text-slate-900 mt-0.5">
+              ₦{currentPurchases.toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+            </div>
+            <span className="text-[10px] text-slate-400 block mt-1">
+              All invoiced sales orders
+            </span>
+          </div>
+
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
+            <span className="text-[11px] font-medium text-slate-500 block">
+              Total Paid
+            </span>
+            <div className="font-mono text-base font-semibold text-emerald-700 mt-0.5">
+              ₦{currentPaid.toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+            </div>
+            <span className="text-[10px] text-slate-400 block mt-1">
+              Spot paid + debt receipts
+            </span>
+          </div>
+
+          {Math.abs(currentAdjustments) > 0.004 && (
+            <div className="p-3 bg-amber-50/70 border border-amber-200 rounded-lg">
+              <span className="text-[11px] font-medium text-amber-800 block">
+                Overrides / Adjustments
+              </span>
+              <div className="font-mono text-base font-semibold text-amber-900 mt-0.5">
+                {formatCustomerBalance(currentAdjustments)}
+              </div>
+              <span className="text-[10px] text-amber-700 block mt-1">
+                Admin track overrides
+              </span>
+            </div>
+          )}
+
+          <div className="p-3 bg-slate-50 border border-slate-200 rounded-lg">
+            <div className="flex items-center justify-between gap-1">
               <span className="text-[11px] font-medium text-slate-500 block">
-                Current Net Balance (+ Advance / - Debt)
+                Current Net Balance
               </span>
               {isTallied && (
-                <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1 py-0.5 rounded">
+                <span className="text-[10px] font-semibold text-emerald-700 bg-emerald-50 border border-emerald-200 px-1 py-0.5 rounded shrink-0">
                   ✓ Reconciled
                 </span>
               )}
@@ -240,15 +299,9 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ custom
                 {formatCustomerBalance(bal)} {bal > 0 ? '(Debt)' : bal < 0 ? '(Advance)' : '(Cleared)'}
               </span>
             </div>
-            {effectiveMode === 'ALL' ? (
-              <span className="text-[10px] text-slate-500 block mt-1 font-mono">
-                L1: {formatCustomerBalance(officialBal, 0)} • L2: {formatCustomerBalance(cashBal, 0)}
-              </span>
-            ) : (
-              <span className="text-[10px] text-slate-400 block mt-1">
-                B/F + Purchases - Paid = Net
-              </span>
-            )}
+            <span className="text-[10px] text-slate-400 block mt-1">
+              {Math.abs(currentAdjustments) > 0.004 ? 'B/F + Purchases + Overrides - Paid' : 'B/F + Purchases - Paid = Net'}
+            </span>
           </div>
         </div>
 
@@ -259,7 +312,6 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ custom
               <tr>
                 <th className="p-2.5 font-medium">Date</th>
                 <th className="p-2.5 font-medium">Ref #</th>
-                {systemScope === 'merged' && <th className="p-2.5 font-medium">Channel</th>}
                 <th className="p-2.5 font-medium">Description</th>
                 <th className="p-2.5 font-medium text-right text-rose-700">Debit / Debt (-)</th>
                 <th className="p-2.5 font-medium text-right text-emerald-700">Credit / Paid (+)</th>
@@ -267,39 +319,41 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ custom
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-100 font-mono text-xs text-slate-700">
-              {ledger.length === 0 ? (
+              {isLoading && displayRows.length === 0 ? (
                 <tr>
-                  <td colSpan={systemScope === 'merged' ? 7 : 6} className="p-6 text-center text-slate-400 font-sans italic">
-                    No ledger entries recorded for this channel scope.
+                  <td colSpan={6} className="p-6 text-center text-slate-400 font-sans">
+                    Loading authoritative ledger statement...
+                  </td>
+                </tr>
+              ) : displayRows.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="p-6 text-center text-slate-400 font-sans italic">
+                    No ledger entries recorded for this ledger.
                   </td>
                 </tr>
               ) : (
-                ledger.map((entry) => {
-                  const isOfficialEntry = entry.isVat || entry.paymentMethod === 'BANK' || entry.paymentMethod === 'CHEQUE' || entry.vatMode === 'VAT';
+                displayRows.map((entry) => {
+                  const isOverride = entry.type === 'BALANCE_OVERRIDE' || entry.type === 'BALANCE_OVERRIDE_CLEAR';
                   return (
-                    <tr key={entry.id} className="hover:bg-slate-50/80 transition-colors">
-                      <td className="p-2.5 text-slate-500">{entry.date}</td>
-                      <td className="p-2.5 font-semibold text-slate-900">{entry.referenceNo}</td>
-                      {systemScope === 'merged' && (
-                        <td className="p-2.5 font-sans">
-                          <span className="px-1.5 py-0.5 rounded text-[10px] font-semibold bg-slate-100 text-slate-800 border border-slate-200">
-                            {isOfficialEntry ? 'INV' : 'CSH'}
-                          </span>
-                        </td>
-                      )}
-                      <td className="p-2.5 font-sans text-slate-800">{entry.description}</td>
-                      <td className="p-2.5 text-right font-medium text-rose-700">
+                    <tr key={entry.id} className={isOverride ? 'bg-amber-50/50 hover:bg-amber-50 transition-colors' : 'hover:bg-slate-50/80 transition-colors'}>
+                      <td className="p-2.5 text-slate-500 whitespace-nowrap">{entry.date}</td>
+                      <td className="p-2.5 font-semibold text-slate-900 whitespace-nowrap">{entry.referenceNo}</td>
+                      <td className="p-2.5 font-sans text-slate-800">
+                        <div className={isOverride ? 'font-medium text-amber-950' : ''}>{entry.description}</div>
+                        {entry.notes && !entry.description.includes(entry.notes) && (
+                          <div className="text-[11px] text-slate-500 mt-0.5">{entry.notes}</div>
+                        )}
+                      </td>
+                      <td className="p-2.5 text-right font-medium text-rose-700 whitespace-nowrap">
                         {entry.debit > 0 ? `-₦${entry.debit.toLocaleString('en-NG', { minimumFractionDigits: 2 })}` : '-'}
                       </td>
-                      <td className="p-2.5 text-right font-medium text-emerald-700">
+                      <td className="p-2.5 text-right font-medium text-emerald-700 whitespace-nowrap">
                         {entry.credit > 0 ? `+₦${entry.credit.toLocaleString('en-NG', { minimumFractionDigits: 2 })}` : '-'}
                       </td>
-                      <td className="p-2.5 text-right font-semibold">
-                        {entry.runningBalance !== undefined ? (
-                          <span className={entry.runningBalance > 0 ? 'text-rose-700' : entry.runningBalance < 0 ? 'text-emerald-700' : 'text-slate-600'}>
-                            {formatCustomerBalance(entry.runningBalance)}
-                          </span>
-                        ) : '—'}
+                      <td className="p-2.5 text-right font-semibold whitespace-nowrap">
+                        <span className={entry.runningBalance > 0 ? 'text-rose-700' : entry.runningBalance < 0 ? 'text-emerald-700' : 'text-slate-600'}>
+                          {formatCustomerBalance(entry.runningBalance)}
+                        </span>
                       </td>
                     </tr>
                   );
@@ -311,6 +365,7 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ custom
 
         <div className="pt-2 flex justify-end border-t border-slate-100">
           <button
+            type="button"
             onClick={onClose}
             className="px-3 py-1.5 bg-slate-900 text-white text-xs font-medium rounded hover:bg-slate-800 transition-colors cursor-pointer"
           >
@@ -321,7 +376,9 @@ export const CustomerLedgerModal: React.FC<CustomerLedgerModalProps> = ({ custom
 
       <AlterBalanceModal
         isOpen={showAlterModal}
-        customer={customer}
+        customer={liveCustomer}
+        initialChannel={activeChannel}
+        onSuccess={fetchLedger}
         onClose={() => setShowAlterModal(false)}
       />
     </div>
