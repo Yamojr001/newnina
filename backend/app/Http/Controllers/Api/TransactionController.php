@@ -21,37 +21,112 @@ class TransactionController extends Controller
 {
     /**
      * Get transactions scoped by channel or merged.
+     * Supports full server-side pagination when `paginate=1` (or `page` / `per_page`) is supplied,
+     * ensuring ALL historical invoices are accessible regardless of total row count.
      */
     public function index(Request $request): JsonResponse
     {
         $channel = $request->attributes->get('channel', 'official');
-        $query = Transaction::with(['items', 'customer'])->orderBy('date', 'desc')->orderBy('time', 'desc');
+        $query = Transaction::with(['items', 'customer'])
+            ->orderBy('date', 'desc')
+            ->orderBy('time', 'desc')
+            ->orderBy('id', 'desc');
 
         if ($channel !== 'merged') {
             $query->where('channel', $channel);
+        } elseif ($request->filled('channel_filter')) {
+            $cf = strtolower((string) $request->input('channel_filter'));
+            if (in_array($cf, ['official', 'cash'], true)) {
+                $query->where('channel', $cf);
+            }
         }
 
         if ($request->filled('search')) {
-            $search = $request->search;
+            $search = trim((string) $request->input('search'));
             $query->where(function ($q) use ($search) {
                 $q->where('receipt_no', 'like', "%{$search}%")
-                  ->orWhere('customer_name', 'like', "%{$search}%");
+                  ->orWhere('customer_name', 'like', "%{$search}%")
+                  ->orWhere('cashier_name', 'like', "%{$search}%")
+                  ->orWhere('bank_name', 'like', "%{$search}%")
+                  ->orWhere('bank_ref_no', 'like', "%{$search}%")
+                  ->orWhere('payment_method', 'like', "%{$search}%")
+                  ->orWhere('notes', 'like', "%{$search}%")
+                  ->orWhereHas('items', function ($iq) use ($search) {
+                      $iq->where('product_name', 'like', "%{$search}%")
+                         ->orWhere('sku', 'like', "%{$search}%");
+                  });
+                if (preg_match('/^\d+$/', $search)) {
+                    $q->orWhere('id', (int) $search);
+                }
             });
+
+            // Rank exact invoice number / exact numeric ID match first so searching "1" or "9131" surfaces it immediately
+            $query->reorder();
+            if (preg_match('/^\d+$/', $search)) {
+                $query->orderByRaw('CASE WHEN id = ? OR receipt_no = ? OR receipt_no LIKE ? THEN 0 ELSE 1 END ASC', [
+                    (int) $search,
+                    $search,
+                    "%-{$search}",
+                ]);
+            } else {
+                $query->orderByRaw('CASE WHEN receipt_no = ? THEN 0 ELSE 1 END ASC', [$search]);
+            }
+            $query->orderBy('date', 'desc')->orderBy('time', 'desc')->orderBy('id', 'desc');
+        }
+
+        if ($request->filled('customer_id') && $request->input('customer_id') !== 'ALL') {
+            $query->where('customer_id', $request->input('customer_id'));
+        }
+
+        if ($request->filled('payment_method') && strtoupper((string) $request->input('payment_method')) !== 'ALL') {
+            $query->where('payment_method', strtoupper((string) $request->input('payment_method')));
+        }
+
+        if ($request->filled('settlement_status') && strtoupper((string) $request->input('settlement_status')) !== 'ALL') {
+            $ss = strtoupper((string) $request->input('settlement_status'));
+            if ($ss === 'CANCELLED') {
+                $query->whereIn('status', ['CANCELLED', 'Cancelled', 'VOIDED']);
+            } else {
+                $query->whereNotIn('status', ['CANCELLED', 'Cancelled', 'VOIDED']);
+                if ($ss === 'SETTLED') {
+                    $query->whereRaw('payable_amount <= GREATEST(0, amount_paid - change_due) + 0.004');
+                } elseif ($ss === 'PARTIAL') {
+                    $query->whereRaw('GREATEST(0, amount_paid - change_due) > 0.004 AND payable_amount > GREATEST(0, amount_paid - change_due) + 0.004');
+                } elseif ($ss === 'UNPAID') {
+                    $query->whereRaw('GREATEST(0, amount_paid - change_due) <= 0.004 AND payable_amount > 0.004');
+                }
+            }
         }
 
         if ($request->filled('from_date')) {
-            $query->where('date', '>=', $request->from_date);
+            $query->where('date', '>=', substr((string) $request->input('from_date'), 0, 10));
         }
 
         if ($request->filled('to_date')) {
-            $query->where('date', '<=', $request->to_date);
+            $query->where('date', '<=', substr((string) $request->input('to_date'), 0, 10));
         }
 
         if ($request->filled('status')) {
-            $query->where('status', $request->status);
+            $query->where('status', $request->input('status'));
         }
 
-        $limit = min(max($request->integer('limit', 1000), 1), 5000);
+        if ($request->boolean('paginate') || $request->filled('page') || $request->filled('per_page')) {
+            $perPage = min(max($request->integer('per_page', 50), 10), 250);
+            $page = max(1, $request->integer('page', 1));
+            $paginator = $query->paginate($perPage, ['*'], 'page', $page);
+
+            return response()->json([
+                'data' => $paginator->items(),
+                'meta' => [
+                    'total' => $paginator->total(),
+                    'page' => $paginator->currentPage(),
+                    'per_page' => $paginator->perPage(),
+                    'last_page' => $paginator->lastPage(),
+                ],
+            ]);
+        }
+
+        $limit = min(max($request->integer('limit', 1000), 1), 10000);
         return response()->json($query->take($limit)->get());
     }
 

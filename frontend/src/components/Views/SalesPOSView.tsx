@@ -1,11 +1,12 @@
-import React, { useState, useEffect, useMemo } from 'react';
+import React, { useState, useEffect, useMemo, useCallback } from 'react';
 import { appliedSalePayment, outstandingSaleBalance } from '../../utils/saleAccounting';
 import { useERP } from '../../context/ERPContext';
+import { apiClient } from '../../services/apiClient';
 import { formatCustomerBalance } from '../../utils/customerBalance';
 import { Transaction } from '../../types';
 import { EditSaleModal } from './EditSaleModal';
 import { ErrorBoundary } from '../Common/ErrorBoundary';
-import { Cart, Trash, Printer, Plus, Search, UserPlus, Check, CheckCircle, Clock, ClockRotateRight, EditPencil, Lock, Key, Xmark, Bank, Coins, Network } from 'iconoir-react';
+import { Cart, Trash, Printer, Plus, Search, UserPlus, Check, CheckCircle, Clock, ClockRotateRight, EditPencil, Lock, Key, Xmark, Bank, Coins, Network, NavArrowLeft, NavArrowRight, Refresh } from 'iconoir-react';
 
 export const SalesPOSView: React.FC = () => {
   const { 
@@ -109,9 +110,180 @@ export const SalesPOSView: React.FC = () => {
     });
   }, [sales, currentUser, systemScope]);
 
+  // Server-side Paginated Invoice History State (shows ALL invoices in DB across pages — zero 100/1000 row cap)
+  const [historyPage, setHistoryPage] = useState<number>(1);
+  const [historyPerPage, setHistoryPerPage] = useState<number>(50);
+  const [historySearchInput, setHistorySearchInput] = useState<string>('');
+  const [historySearch, setHistorySearch] = useState<string>('');
+  const [historyCustomerId, setHistoryCustomerId] = useState<string>('ALL');
+  const [historyPaymentMethod, setHistoryPaymentMethod] = useState<string>('ALL');
+  const [historySettlement, setHistorySettlement] = useState<string>('ALL');
+  const [historyFromDate, setHistoryFromDate] = useState<string>('');
+  const [historyToDate, setHistoryToDate] = useState<string>('');
+  const [historyMergedChannel, setHistoryMergedChannel] = useState<'official' | 'cash'>('official');
+  const [remoteHistoryRows, setRemoteHistoryRows] = useState<Transaction[] | null>(null);
+  const [remoteHistoryMeta, setRemoteHistoryMeta] = useState<{ total: number; page: number; per_page: number; last_page: number } | null>(null);
+  const [isLoadingHistory, setIsLoadingHistory] = useState<boolean>(false);
+
+  useEffect(() => {
+    const t = setTimeout(() => {
+      setHistorySearch(historySearchInput.trim());
+      setHistoryPage(1);
+    }, 250);
+    return () => clearTimeout(t);
+  }, [historySearchInput]);
+
+  const fetchSalesHistory = useCallback(async () => {
+    setIsLoadingHistory(true);
+    try {
+      const res = await apiClient.getPaginatedTransactions({
+        page: historyPage,
+        per_page: historyPerPage,
+        search: historySearch || undefined,
+        customer_id: historyCustomerId !== 'ALL' ? historyCustomerId : undefined,
+        payment_method: historyPaymentMethod !== 'ALL' ? historyPaymentMethod : undefined,
+        settlement_status: historySettlement !== 'ALL' ? historySettlement : undefined,
+        from_date: historyFromDate || undefined,
+        to_date: historyToDate || undefined,
+        channel_filter: systemScope === 'merged' ? historyMergedChannel : undefined,
+      });
+
+      const localSubMap = new Map<string, Transaction['submissionStatus']>();
+      for (const s of sales) {
+        if (s.submissionStatus === 'SUBMITTED') {
+          localSubMap.set(String(s.id), 'SUBMITTED');
+          if (s.receiptNo) localSubMap.set(String(s.receiptNo), 'SUBMITTED');
+          if (s.sourceId !== undefined) localSubMap.set(String(s.sourceId), 'SUBMITTED');
+        }
+      }
+
+      const mapped: Transaction[] = (res.data || []).map((t: any) => {
+        const rawRecNo = t.receipt_no ? String(t.receipt_no) : String(t.id);
+        const cleanRecNo = /-\d{8}-/i.test(rawRecNo) ? String(t.id) : rawRecNo;
+        const txChannel = String(t.channel || '').toLowerCase();
+        const isOfficialTx =
+          txChannel === 'official' ||
+          (!txChannel && (t.payment_method === 'BANK' || t.payment_method === 'CHEQUE' || parseFloat(t.vat_amount) > 0));
+        const payable = parseFloat(t.payable_amount) || 0;
+        const paid = parseFloat(t.amount_paid) || 0;
+        const changeDue = parseFloat(t.change_due) || 0;
+        const debt = outstandingSaleBalance(payable, paid, changeDue);
+
+        const subStatus =
+          localSubMap.get(String(t.id)) ||
+          localSubMap.get(cleanRecNo) ||
+          'UNSUBMITTED';
+
+        return {
+          id: cleanRecNo,
+          sourceId: Number(t.id) || undefined,
+          receiptNo: cleanRecNo,
+          channel: (isOfficialTx ? 'official' : 'cash') as 'official' | 'cash',
+          customerName: t.customer_name || 'Walk-in Customer',
+          customerId: t.customer_id ? String(t.customer_id) : undefined,
+          date: (t.date || '').substring(0, 10),
+          time: t.time || '12:00:00',
+          bankName: t.bank_name || undefined,
+          bankRefNo: t.bank_ref_no || undefined,
+          notes: t.notes || undefined,
+          items: Array.isArray(t.items)
+            ? t.items.map((i: any) => ({
+                productId: String(i.product_id),
+                sku: i.sku || 'ITEM',
+                name: i.product_name || 'Product',
+                unitPrice: parseFloat(i.unit_price) || 0,
+                qty: parseFloat(i.quantity) || 1,
+                discountPercent: parseFloat(i.discount_percent) || 0,
+                vatRate: parseFloat(i.vat_rate) || 0,
+                total: parseFloat(i.total_price) || 0,
+                payable: parseFloat(i.payable_price) || 0,
+              }))
+            : [],
+          subtotal: parseFloat(t.subtotal) || 0,
+          vatTotal: parseFloat(t.vat_amount) || 0,
+          discountTotal: parseFloat(t.discount_amount) || 0,
+          grandTotal: payable,
+          amountPaid: paid,
+          debtAmount: debt,
+          changeDue,
+          paymentMethod: (t.payment_method || (isOfficialTx ? 'BANK' : 'CASH')) as Transaction['paymentMethod'],
+          paymentChannel: (isOfficialTx ? 'BANK' : 'CASH') as 'BANK' | 'CASH',
+          settlementStatus:
+            ['PARTIAL', 'PARTIALLY_PAID', 'UNPAID', 'DEBT'].includes(String(t.settlement_status || '').toUpperCase()) || debt > 0.004
+              ? 'DEBT'
+              : 'PAID',
+          isVat: isOfficialTx,
+          vatMode: isOfficialTx ? 'VAT' : 'NON_VAT',
+          cashierName: t.cashier_name || 'System Admin',
+          status:
+            String(t.status || '').toUpperCase() === 'CANCELLED'
+              ? 'Cancelled'
+              : t.status === 'COMPLETED'
+              ? 'Completed'
+              : t.status || 'Completed',
+          submissionStatus: subStatus,
+        };
+      });
+
+      setRemoteHistoryRows(mapped);
+      setRemoteHistoryMeta(res.meta);
+    } catch (err) {
+      console.warn('[SalesPOSView] Falling back to local sales history:', err);
+      setRemoteHistoryRows(null);
+      setRemoteHistoryMeta(null);
+    } finally {
+      setIsLoadingHistory(false);
+    }
+  }, [historyPage, historyPerPage, historySearch, historyCustomerId, historyPaymentMethod, historySettlement, historyFromDate, historyToDate, systemScope, historyMergedChannel, sales]);
+
+  useEffect(() => {
+    fetchSalesHistory();
+  }, [fetchSalesHistory]);
+
+  // Local fallback pagination if server is unreachable
+  const localFilteredHistory = useMemo(() => {
+    return filteredSalesHistory.filter((s) => {
+      if (systemScope === 'merged') {
+        const ch = String(s.channel || '').toLowerCase();
+        if (historyMergedChannel === 'official' && ch === 'cash') return false;
+        if (historyMergedChannel === 'cash' && ch === 'official') return false;
+      }
+      if (historyFromDate && s.date < historyFromDate) return false;
+      if (historyToDate && s.date > historyToDate) return false;
+      if (historySearch) {
+        const q = historySearch.toLowerCase();
+        const hit =
+          (s.receiptNo || '').toLowerCase().includes(q) ||
+          (s.id || '').toLowerCase().includes(q) ||
+          (s.customerName || '').toLowerCase().includes(q) ||
+          (s.cashierName || '').toLowerCase().includes(q);
+        if (!hit) return false;
+      }
+      return true;
+    });
+  }, [filteredSalesHistory, systemScope, historyMergedChannel, historyFromDate, historyToDate, historySearch]);
+
+  const displayedHistoryRows = useMemo(() => {
+    if (remoteHistoryRows !== null) return remoteHistoryRows;
+    const start = (historyPage - 1) * historyPerPage;
+    return localFilteredHistory.slice(start, start + historyPerPage);
+  }, [remoteHistoryRows, localFilteredHistory, historyPage, historyPerPage]);
+
+  const effectiveHistoryMeta = useMemo(() => {
+    if (remoteHistoryMeta !== null) return remoteHistoryMeta;
+    const total = localFilteredHistory.length;
+    const lastPage = Math.max(1, Math.ceil(total / historyPerPage));
+    return {
+      total,
+      page: Math.min(historyPage, lastPage),
+      per_page: historyPerPage,
+      last_page: lastPage,
+    };
+  }, [remoteHistoryMeta, localFilteredHistory.length, historyPage, historyPerPage]);
+
   const unsubmittedSales = useMemo(() => {
-    return filteredSalesHistory.filter(s => s.submissionStatus !== 'SUBMITTED');
-  }, [filteredSalesHistory]);
+    return displayedHistoryRows.filter(s => s.submissionStatus !== 'SUBMITTED' && s.status !== 'Cancelled' && !s.isDeleted);
+  }, [displayedHistoryRows]);
 
   // Get current customer debt balance
   const currentCustomerObj = customers.find(c => c.name.toLowerCase() === selectedCustomerName.toLowerCase());
@@ -319,6 +491,8 @@ export const SalesPOSView: React.FC = () => {
       await processCurrentSale(effectiveCustomerName, vatNumber, isDebt ? creditAmountPaid : undefined);
       setSettlementStatus('DEBT');
       setCreditAmountPaid(0);
+      setHistoryPage(1);
+      fetchSalesHistory();
     } finally {
       setIsProcessingSale(false);
     }
@@ -1021,69 +1195,245 @@ export const SalesPOSView: React.FC = () => {
         </section>
       </div>
 
-      {/* Sales History Log Section (Admin sees all; Manager sees only his channel) */}
+      {/* Sales History Log Section (Full server-side paginated across ALL invoices — zero cap) */}
       <div className="bg-white border border-slate-200 rounded-lg p-4 shadow-xs space-y-3">
-        <div className="flex flex-col sm:flex-row justify-between sm:items-center gap-2 pb-3 border-b border-slate-200">
-          <div>
-            <h3 className="font-extrabold text-[#091426] text-sm flex items-center gap-2">
-              <ClockRotateRight className="w-4 h-4 text-sky-600" />
+        <div className="flex flex-col lg:flex-row justify-between lg:items-center gap-3 pb-3 border-b border-slate-200">
+          <div className="flex flex-wrap items-center gap-2.5">
+            <h3 className="font-semibold text-slate-900 text-sm flex items-center gap-2">
+              <ClockRotateRight className="w-4 h-4 text-slate-600" />
               <span>Sales Transaction History</span>
             </h3>
-          </div>
-          <div className="flex flex-wrap items-center gap-2.5 font-mono-data text-xs">
-            <div className="flex items-center gap-1.5">
-              <span className="font-bold text-slate-600">Total Recorded:</span>
-              <span className="px-2 py-0.5 bg-sky-50 text-sky-900 border border-sky-200 rounded font-extrabold">
-                {filteredSalesHistory.length}
-              </span>
-            </div>
+            <span className="px-2 py-0.5 bg-slate-100 text-slate-800 border border-slate-200 rounded font-mono text-xs font-semibold">
+              {effectiveHistoryMeta.total.toLocaleString('en-NG')} invoices
+            </span>
 
-            {/* Submit All Button */}
+            {systemScope === 'merged' && (
+              <div className="inline-flex items-center gap-1 bg-slate-100 p-0.5 rounded border border-slate-200 text-xs">
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHistoryMergedChannel('official');
+                    setHistoryPage(1);
+                  }}
+                  className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                    historyMergedChannel === 'official' ? 'bg-slate-900 text-white' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Ledger 1 (INV)
+                </button>
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHistoryMergedChannel('cash');
+                    setHistoryPage(1);
+                  }}
+                  className={`px-2.5 py-1 rounded text-[11px] font-medium transition-colors cursor-pointer ${
+                    historyMergedChannel === 'cash' ? 'bg-amber-900 text-white' : 'text-slate-600 hover:text-slate-900'
+                  }`}
+                >
+                  Ledger 2 (CSH)
+                </button>
+              </div>
+            )}
+          </div>
+
+          <div className="flex flex-wrap items-center gap-2 text-xs">
+            {/* Refresh */}
+            <button
+              type="button"
+              onClick={fetchSalesHistory}
+              disabled={isLoadingHistory}
+              className="px-2.5 py-1.5 bg-white hover:bg-slate-50 border border-slate-200 text-slate-700 rounded text-xs font-medium inline-flex items-center gap-1 cursor-pointer disabled:opacity-50"
+              title="Refresh invoice history"
+            >
+              <Refresh className={`w-3.5 h-3.5 ${isLoadingHistory ? 'animate-spin' : ''}`} />
+              <span>Refresh</span>
+            </button>
+
+            {/* Submit Page Button */}
             <button
               onClick={() => {
                 if (unsubmittedSales.length === 0) return;
-                if (window.confirm(`Submit all ${unsubmittedSales.length} unsubmitted checkout(s)? Once submitted, any future editing will require the Admin authorization PIN.`)) {
+                if (window.confirm(`Submit all ${unsubmittedSales.length} unsubmitted checkout(s) on this page? Once submitted, any future editing will require the Admin authorization PIN.`)) {
                   submitAllSales(unsubmittedSales.map(s => s.id));
                 }
               }}
               disabled={unsubmittedSales.length === 0}
-              className={`px-3 py-1.5 rounded font-bold text-xs flex items-center gap-1.5 transition-all shadow-xs ${
+              className={`px-3 py-1.5 rounded font-medium text-xs flex items-center gap-1.5 transition-all ${
                 unsubmittedSales.length > 0
-                  ? 'bg-indigo-600 hover:bg-indigo-700 text-white cursor-pointer active:scale-95'
+                  ? 'bg-slate-900 hover:bg-slate-800 text-white cursor-pointer'
                   : 'bg-slate-100 text-slate-400 border border-slate-200 cursor-not-allowed'
               }`}
-              title={unsubmittedSales.length > 0 ? `Submit all ${unsubmittedSales.length} unsubmitted transactions` : 'All transactions are already submitted'}
+              title={unsubmittedSales.length > 0 ? `Submit ${unsubmittedSales.length} unsubmitted invoice(s) on this page` : 'All invoices on this page are submitted'}
             >
               <Check className="w-3.5 h-3.5" />
-              <span>Submit All {unsubmittedSales.length > 0 ? `(${unsubmittedSales.length})` : ''}</span>
+              <span>Submit Page {unsubmittedSales.length > 0 ? `(${unsubmittedSales.length})` : ''}</span>
             </button>
           </div>
         </div>
 
-        <div className="overflow-x-auto">
+        {/* Search & Multi-Param Filter Strip for Full Invoice History */}
+        <div className="space-y-2 text-xs">
+          <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-12 gap-2">
+            <div className="relative lg:col-span-4">
+              <Search className="w-3.5 h-3.5 text-slate-400 absolute left-2.5 top-1/2 -translate-y-1/2 pointer-events-none" />
+              <input
+                type="text"
+                value={historySearchInput}
+                onChange={(e) => setHistorySearchInput(e.target.value)}
+                placeholder="Search invoice #, customer, item, staff, bank..."
+                className="w-full pl-8 pr-6 py-1.5 bg-slate-50 border border-slate-200 rounded text-xs text-slate-900 placeholder-slate-400 focus:outline-none focus:bg-white focus:border-slate-400"
+              />
+              {historySearchInput && (
+                <button
+                  type="button"
+                  onClick={() => setHistorySearchInput('')}
+                  className="absolute right-2 top-1/2 -translate-y-1/2 text-slate-400 hover:text-slate-600 cursor-pointer"
+                >
+                  ✕
+                </button>
+              )}
+            </div>
+
+            <select
+              aria-label="Filter invoices by customer"
+              value={historyCustomerId}
+              onChange={(e) => {
+                setHistoryCustomerId(e.target.value);
+                setHistoryPage(1);
+              }}
+              className="lg:col-span-3 border border-slate-200 rounded px-2 py-1.5 text-xs bg-white text-slate-800"
+            >
+              <option value="ALL">All Customers</option>
+              {[...customers]
+                .filter((c) => !c.isDeleted && c.status !== 'ARCHIVED')
+                .sort((a, b) => a.name.localeCompare(b.name, undefined, { sensitivity: 'base' }))
+                .map((c) => (
+                  <option key={c.id} value={c.id}>
+                    {c.name}
+                  </option>
+                ))}
+            </select>
+
+            <select
+              aria-label="Filter invoices by payment method"
+              value={historyPaymentMethod}
+              onChange={(e) => {
+                setHistoryPaymentMethod(e.target.value);
+                setHistoryPage(1);
+              }}
+              className="lg:col-span-2 border border-slate-200 rounded px-2 py-1.5 text-xs bg-white text-slate-800"
+            >
+              <option value="ALL">All Methods</option>
+              {(systemScope === 'cash' || (systemScope === 'merged' && historyMergedChannel === 'cash')) ? (
+                <>
+                  <option value="CASH">Cash</option>
+                  <option value="CREDIT">Credit</option>
+                </>
+              ) : (
+                <>
+                  <option value="BANK">Bank Transfer</option>
+                  <option value="CHEQUE">Cheque</option>
+                  <option value="CREDIT">Credit</option>
+                </>
+              )}
+            </select>
+
+            <select
+              aria-label="Filter invoices by settlement status"
+              value={historySettlement}
+              onChange={(e) => {
+                setHistorySettlement(e.target.value);
+                setHistoryPage(1);
+              }}
+              className="lg:col-span-3 border border-slate-200 rounded px-2 py-1.5 text-xs bg-white text-slate-800"
+            >
+              <option value="ALL">All Statuses</option>
+              <option value="SETTLED">Paid in Full</option>
+              <option value="PARTIAL">Partially Paid</option>
+              <option value="UNPAID">Unpaid / On Credit</option>
+              <option value="CANCELLED">Voided / Cancelled</option>
+            </select>
+          </div>
+
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="flex items-center gap-1">
+                <span className="text-slate-500">From</span>
+                <input
+                  type="date"
+                  value={historyFromDate}
+                  onChange={(e) => {
+                    setHistoryFromDate(e.target.value);
+                    setHistoryPage(1);
+                  }}
+                  className="border border-slate-200 rounded px-2 py-1 font-mono text-xs bg-white text-slate-800"
+                />
+              </div>
+              <div className="flex items-center gap-1">
+                <span className="text-slate-500">To</span>
+                <input
+                  type="date"
+                  value={historyToDate}
+                  onChange={(e) => {
+                    setHistoryToDate(e.target.value);
+                    setHistoryPage(1);
+                  }}
+                  className="border border-slate-200 rounded px-2 py-1 font-mono text-xs bg-white text-slate-800"
+                />
+              </div>
+              {(historySearchInput || historyCustomerId !== 'ALL' || historyPaymentMethod !== 'ALL' || historySettlement !== 'ALL' || historyFromDate || historyToDate) && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setHistorySearchInput('');
+                    setHistorySearch('');
+                    setHistoryCustomerId('ALL');
+                    setHistoryPaymentMethod('ALL');
+                    setHistorySettlement('ALL');
+                    setHistoryFromDate('');
+                    setHistoryToDate('');
+                    setHistoryPage(1);
+                  }}
+                  className="text-xs text-slate-600 hover:text-slate-900 underline cursor-pointer"
+                >
+                  Reset Filters
+                </button>
+              )}
+            </div>
+          </div>
+        </div>
+
+        <div className="overflow-x-auto border border-slate-200 rounded">
           <table className="w-full text-left text-xs border-collapse">
-            <thead className="bg-slate-50 text-slate-700 font-mono-data uppercase border-b border-slate-200">
+            <thead className="bg-slate-50 text-slate-600 font-medium uppercase text-[10px] border-b border-slate-200">
               <tr>
-                <th className="px-3 py-2 font-extrabold border-r border-slate-200">Invoice No</th>
-                <th className="px-3 py-2 font-extrabold border-r border-slate-200">Date & Time</th>
-                <th className="px-3 py-2 font-extrabold border-r border-slate-200">Customer</th>
-                <th className="px-3 py-2 font-extrabold border-r border-slate-200">Settlement</th>
-                <th className="px-3 py-2 font-extrabold border-r border-slate-200 text-center">Submission</th>
-                <th className="px-3 py-2 font-extrabold border-r border-slate-200 text-right">Items</th>
-                <th className="px-3 py-2 font-extrabold border-r border-slate-200 text-right">Paid Spot</th>
-                <th className="px-3 py-2 font-extrabold border-r border-slate-200 text-right">Grand Total</th>
-                <th className="px-3 py-2 font-extrabold text-center">Receipt & Actions</th>
+                <th className="px-3 py-2 border-r border-slate-200">Invoice No</th>
+                <th className="px-3 py-2 border-r border-slate-200">Date &amp; Time</th>
+                <th className="px-3 py-2 border-r border-slate-200">Customer</th>
+                <th className="px-3 py-2 border-r border-slate-200">Settlement</th>
+                <th className="px-3 py-2 border-r border-slate-200 text-center">Submission</th>
+                <th className="px-3 py-2 border-r border-slate-200 text-right">Items</th>
+                <th className="px-3 py-2 border-r border-slate-200 text-right">Paid Spot</th>
+                <th className="px-3 py-2 border-r border-slate-200 text-right">Grand Total</th>
+                <th className="px-3 py-2 text-center">Receipt &amp; Actions</th>
               </tr>
             </thead>
             <tbody className="divide-y divide-slate-200 font-mono-data">
-              {filteredSalesHistory.length === 0 ? (
+              {isLoadingHistory && displayedHistoryRows.length === 0 ? (
                 <tr>
-                  <td colSpan={9} className="py-8 text-center text-slate-400 italic">
-                    No sales transactions recorded in your channel yet.
+                  <td colSpan={9} className="py-8 text-center text-slate-400 font-sans">
+                    Loading invoice history...
+                  </td>
+                </tr>
+              ) : displayedHistoryRows.length === 0 ? (
+                <tr>
+                  <td colSpan={9} className="py-8 text-center text-slate-400 font-sans italic">
+                    No sales invoices match your current filter.
                   </td>
                 </tr>
               ) : (
-                filteredSalesHistory.map(sale => {
+                displayedHistoryRows.map(sale => {
                   const isDebt = sale.settlementStatus === 'DEBT' || sale.paymentMethod === 'CREDIT' || (sale.debtAmount && sale.debtAmount > 0) || outstandingSaleBalance(sale.grandTotal, sale.amountPaid, sale.changeDue) > 0.01;
                   const isSubmitted = sale.submissionStatus === 'SUBMITTED';
 
@@ -1177,7 +1527,10 @@ export const SalesPOSView: React.FC = () => {
                                   title: 'Void & Delete Invoice',
                                   description: `Invoice #${sale.receiptNo || sale.id} - ${sale.customerName} (₦${(sale.grandTotal || 0).toLocaleString()})`,
                                   warning: `Deleting this invoice will restock ${sale.items?.length || 0} product(s) back into warehouse inventory, reverse the invoice amount from the customer's balance, and delete the transaction.`,
-                                  onConfirm: () => deleteSale(sale.id)
+                                  onConfirm: async () => {
+                                    await deleteSale(sale.sourceId ? String(sale.sourceId) : sale.id);
+                                    await fetchSalesHistory();
+                                  }
                                 });
                               }}
                               className="px-2 py-1 bg-rose-50 hover:bg-rose-100 text-rose-700 border border-rose-300 rounded font-bold text-[10px] transition-colors inline-flex items-center gap-1 shadow-2xs cursor-pointer"
@@ -1195,6 +1548,64 @@ export const SalesPOSView: React.FC = () => {
               )}
             </tbody>
           </table>
+        </div>
+
+        {/* Pagination Footer */}
+        <div className="px-3 py-2 bg-slate-50 border border-slate-200 rounded flex flex-wrap items-center justify-between gap-3 text-xs text-slate-600">
+          <div className="flex items-center gap-3">
+            <span className="font-mono text-[11px]">
+              Showing{' '}
+              {effectiveHistoryMeta.total === 0
+                ? 0
+                : ((effectiveHistoryMeta.page - 1) * effectiveHistoryMeta.per_page + 1).toLocaleString('en-NG')}
+              –
+              {Math.min(
+                effectiveHistoryMeta.page * effectiveHistoryMeta.per_page,
+                effectiveHistoryMeta.total
+              ).toLocaleString('en-NG')}{' '}
+              of {effectiveHistoryMeta.total.toLocaleString('en-NG')}
+            </span>
+            <label className="flex items-center gap-1.5 text-[11px] text-slate-500">
+              <span>Per page:</span>
+              <select
+                value={historyPerPage}
+                onChange={(e) => {
+                  setHistoryPerPage(Number(e.target.value));
+                  setHistoryPage(1);
+                }}
+                className="border border-slate-200 bg-white rounded px-1.5 py-0.5 text-xs font-mono text-slate-700 focus:outline-none"
+              >
+                <option value={25}>25</option>
+                <option value={50}>50</option>
+                <option value={100}>100</option>
+                <option value={250}>250</option>
+              </select>
+            </label>
+          </div>
+
+          <div className="flex items-center gap-1.5">
+            <button
+              type="button"
+              onClick={() => setHistoryPage((p) => Math.max(1, p - 1))}
+              disabled={effectiveHistoryMeta.page <= 1 || isLoadingHistory}
+              className="px-2.5 py-1 bg-white border border-slate-200 rounded text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1 cursor-pointer"
+            >
+              <NavArrowLeft className="w-3.5 h-3.5" />
+              <span>Prev</span>
+            </button>
+            <span className="px-2 font-mono text-[11px] text-slate-700">
+              Page {effectiveHistoryMeta.page} / {effectiveHistoryMeta.last_page}
+            </span>
+            <button
+              type="button"
+              onClick={() => setHistoryPage((p) => Math.min(effectiveHistoryMeta.last_page, p + 1))}
+              disabled={effectiveHistoryMeta.page >= effectiveHistoryMeta.last_page || isLoadingHistory}
+              className="px-2.5 py-1 bg-white border border-slate-200 rounded text-xs font-medium text-slate-700 hover:bg-slate-100 disabled:opacity-40 disabled:cursor-not-allowed inline-flex items-center gap-1 cursor-pointer"
+            >
+              <span>Next</span>
+              <NavArrowRight className="w-3.5 h-3.5" />
+            </button>
+          </div>
         </div>
       </div>
 
@@ -1519,7 +1930,10 @@ export const SalesPOSView: React.FC = () => {
             customers={customers}
             products={products}
             onClose={() => setEditingSale(null)}
-            onSave={(saleId, updated, pin) => updateSale(saleId, updated, pin)}
+            onSave={async (saleId, updated, pin) => {
+              await updateSale(saleId, updated, pin);
+              await fetchSalesHistory();
+            }}
           />
         </ErrorBoundary>
       )}

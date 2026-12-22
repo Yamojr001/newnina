@@ -406,6 +406,28 @@ class ApiClient {
     return this.request(`/transactions?limit=${limit}`);
   }
 
+  public async getPaginatedTransactions(params: {
+    page?: number;
+    per_page?: number;
+    search?: string;
+    customer_id?: string;
+    payment_method?: string;
+    settlement_status?: string;
+    from_date?: string;
+    to_date?: string;
+    status?: string;
+    channel_filter?: 'official' | 'cash';
+  } = {}): Promise<{ data: any[]; meta: { total: number; page: number; per_page: number; last_page: number } }> {
+    const query = new URLSearchParams();
+    query.set('paginate', '1');
+    Object.entries(params).forEach(([k, v]) => {
+      if (v !== undefined && v !== null && String(v).trim() !== '' && v !== 'ALL') {
+        query.set(k, String(v));
+      }
+    });
+    return this.request(`/transactions?${query.toString()}`);
+  }
+
   public async getTransaction(id: number | string) {
     return this.request(`/transactions/${id}`);
   }
