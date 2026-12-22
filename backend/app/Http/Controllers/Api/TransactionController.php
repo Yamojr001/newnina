@@ -13,6 +13,7 @@ use App\Models\ProductionBatch;
 use App\Models\ProductionBatchSaleAllocation;
 use App\Models\AuditLog;
 use App\Support\AdminPinVerifier;
+use App\Support\CustomerCardAccounting;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\DB;
@@ -84,16 +85,18 @@ class TransactionController extends Controller
 
         if ($request->filled('settlement_status') && strtoupper((string) $request->input('settlement_status')) !== 'ALL') {
             $ss = strtoupper((string) $request->input('settlement_status'));
+            $unpaidSql = CustomerCardAccounting::unpaidSql();
+            $spotPaidSql = CustomerCardAccounting::spotPaidSql();
             if ($ss === 'CANCELLED') {
                 $query->whereIn('status', ['CANCELLED', 'Cancelled', 'VOIDED']);
             } else {
                 $query->whereNotIn('status', ['CANCELLED', 'Cancelled', 'VOIDED']);
                 if ($ss === 'SETTLED') {
-                    $query->whereRaw('payable_amount <= GREATEST(0, amount_paid - change_due) + 0.004');
+                    $query->whereRaw("({$unpaidSql}) <= 0.004");
                 } elseif ($ss === 'PARTIAL') {
-                    $query->whereRaw('GREATEST(0, amount_paid - change_due) > 0.004 AND payable_amount > GREATEST(0, amount_paid - change_due) + 0.004');
+                    $query->whereRaw("({$spotPaidSql}) > 0.004 AND ({$unpaidSql}) > 0.004");
                 } elseif ($ss === 'UNPAID') {
-                    $query->whereRaw('GREATEST(0, amount_paid - change_due) <= 0.004 AND payable_amount > 0.004');
+                    $query->whereRaw("({$spotPaidSql}) <= 0.004 AND ({$unpaidSql}) > 0.004");
                 }
             }
         }
@@ -194,10 +197,21 @@ class TransactionController extends Controller
 
             foreach ($txList as $tx) {
                 $isCancelled = in_array(strtoupper((string) $tx->status), ['CANCELLED', 'VOIDED'], true);
-                $payable = round((float) $tx->payable_amount, 2);
-                $rawApplied = max(0.0, (float) $tx->amount_paid - (float) $tx->change_due);
-                $appliedPaid = round(min($rawApplied, $payable), 2);
-                $debtPart = $isCancelled ? 0.0 : round(max(0.0, $payable - $appliedPaid), 2);
+                $charge = CustomerCardAccounting::chargeAmount((float) $tx->subtotal, (float) $tx->payable_amount);
+                $appliedPaid = $isCancelled ? 0.0 : CustomerCardAccounting::spotPaidAmount(
+                    (float) $tx->subtotal,
+                    (float) $tx->payable_amount,
+                    (float) $tx->amount_paid,
+                    (float) $tx->change_due,
+                    $tx->settlement_status
+                );
+                $debtPart = $isCancelled ? 0.0 : CustomerCardAccounting::unpaidAmount(
+                    (float) $tx->subtotal,
+                    (float) $tx->payable_amount,
+                    (float) $tx->amount_paid,
+                    (float) $tx->change_due,
+                    $tx->settlement_status
+                );
                 $settlement = $isCancelled
                     ? 'CANCELLED'
                     : ($debtPart <= 0.004 ? 'SETTLED' : ($appliedPaid > 0 ? 'PARTIAL' : 'UNPAID'));
@@ -226,10 +240,10 @@ class TransactionController extends Controller
                     'bank_name' => $tx->bank_name,
                     'status' => $isCancelled ? 'CANCELLED' : 'COMPLETED',
                     'settlement_status' => $settlement,
-                    'amount' => $payable,
+                    'amount' => $charge,
                     'paid' => $isCancelled ? 0.0 : $appliedPaid,
                     'unpaid' => $debtPart,
-                    'debit' => $isCancelled ? 0.0 : $payable,
+                    'debit' => $isCancelled ? 0.0 : $charge,
                     'credit' => $isCancelled ? 0.0 : $appliedPaid,
                     'description' => $desc,
                     'notes' => $tx->notes,
@@ -421,7 +435,7 @@ class TransactionController extends Controller
             $allTimeUnpaidQuery->whereNotNull('customer_id');
         }
         $allTimeUnpaid = (float) $allTimeUnpaidQuery->sum(
-            DB::raw('CASE WHEN payable_amount > GREATEST(0, amount_paid - change_due) THEN payable_amount - GREATEST(0, amount_paid - change_due) ELSE 0 END')
+            DB::raw(CustomerCardAccounting::unpaidSql())
         );
 
         $allTimePayQuery = DB::table('customer_payments')->whereIn('channel', $channels);
@@ -519,6 +533,7 @@ class TransactionController extends Controller
             'date' => 'required|date',
             'time' => 'nullable|string',
             'amount_paid' => 'required|numeric|gte:0',
+            'settlement_status' => 'nullable|in:PAID,SETTLED,DEBT,PARTIAL,UNPAID',
             'items' => 'required|array|min:1',
             'items.*.product_id' => 'required|exists:products,id',
             'items.*.quantity' => 'required|numeric|gt:0|decimal:0,2',
@@ -558,17 +573,28 @@ class TransactionController extends Controller
             $vat = $calculation['vat_amount'];
             $payable = $calculation['payable_amount'];
             $paid = round((float) $validated['amount_paid'], 2);
-            $changeDue = round(max(0, $paid - $payable), 2);
-            $appliedPaid = min($paid, $payable);
-            $debt = round(max(0, $payable - $appliedPaid), 2);
+            $requestedSettlement = strtoupper((string) ($validated['settlement_status'] ?? ''));
+
+            // Customer Card & Debt accounting uses Unit Total (`subtotal`).
+            $cardCharge = CustomerCardAccounting::chargeAmount($subtotal, $payable);
+            $isPaidOnSpot = $requestedSettlement === 'PAID' || $requestedSettlement === 'SETTLED'
+                || ($requestedSettlement !== 'DEBT' && $requestedSettlement !== 'UNPAID' && $requestedSettlement !== 'PARTIAL'
+                    && CustomerCardAccounting::isSettledOnSpot($subtotal, $payable, $paid, 0.0, null));
+
+            if ($isPaidOnSpot) {
+                $paid = max($paid, $cardCharge);
+                $changeDue = round(max(0, $paid - $cardCharge), 2);
+                $debt = 0.0;
+                $settlementStatus = 'SETTLED';
+            } else {
+                $changeDue = round(max(0, $paid - $cardCharge), 2);
+                $appliedPaid = round(min($paid, $cardCharge), 2);
+                $debt = round(max(0, $cardCharge - $appliedPaid), 2);
+                $settlementStatus = $debt <= 0.004 ? 'SETTLED' : ($appliedPaid > 0 ? 'PARTIAL' : 'UNPAID');
+            }
 
             // 2. Generate unique atomic receipt number
             $receiptNo = ChannelSequence::nextReceiptNumber($channel);
-
-            $settlementStatus = 'SETTLED';
-            if ($debt > 0) {
-                $settlementStatus = ($paid > 0) ? 'PARTIAL' : 'UNPAID';
-            }
 
             // 3. Create Transaction
             $tx = Transaction::create([
@@ -801,6 +827,7 @@ class TransactionController extends Controller
             'bank_ref_no' => 'sometimes|nullable|string|max:120',
             'cashier_name' => 'sometimes|nullable|string|max:120',
             'amount_paid' => 'sometimes|numeric|gte:0',
+            'settlement_status' => 'sometimes|nullable|in:PAID,SETTLED,DEBT,PARTIAL,UNPAID',
             'items' => 'sometimes|array|min:1',
             'items.*.product_id' => 'required_with:items|exists:products,id',
             'items.*.product_name' => 'nullable|string|max:255',
@@ -842,6 +869,7 @@ class TransactionController extends Controller
             $customerChanged = array_key_exists('customer_id', $validated)
                 || array_key_exists('customer_name', $validated);
             $paymentChanged = array_key_exists('amount_paid', $validated)
+                || array_key_exists('settlement_status', $validated)
                 || array_key_exists('payment_method', $validated)
                 || array_key_exists('date', $validated)
                 || array_key_exists('time', $validated);
@@ -899,13 +927,32 @@ class TransactionController extends Controller
                 $updates['payable_amount'] = $calculation['payable_amount'];
             }
 
+            $subtotalVal = (float) ($updates['subtotal'] ?? $tx->subtotal);
             $payable = (float) ($updates['payable_amount'] ?? $tx->payable_amount);
-            $appliedPaid = min($paid, $payable);
-            $debt = round(max(0, $payable - $appliedPaid), 2);
-            $updates['change_due'] = round(max(0, $paid - $payable), 2);
-            $updates['settlement_status'] = $debt > 0
-                ? ($appliedPaid > 0 ? 'PARTIAL' : 'UNPAID')
-                : 'SETTLED';
+            $requestedSettlement = array_key_exists('settlement_status', $validated)
+                ? strtoupper((string) ($validated['settlement_status'] ?? ''))
+                : '';
+
+            $cardCharge = CustomerCardAccounting::chargeAmount($subtotalVal, $payable);
+            $isPaidOnSpot = in_array($requestedSettlement, ['PAID', 'SETTLED'], true)
+                || ($requestedSettlement === '' && !array_key_exists('amount_paid', $validated)
+                    && CustomerCardAccounting::isSettledOnSpot($subtotalVal, $payable, $paid, (float) $tx->change_due, $tx->settlement_status))
+                || ($requestedSettlement === '' && array_key_exists('amount_paid', $validated)
+                    && $paid >= $cardCharge - 0.004);
+
+            if ($isPaidOnSpot) {
+                $updates['amount_paid'] = max($paid, $cardCharge);
+                $updates['change_due'] = round(max(0, $paid - $cardCharge), 2);
+                $debt = 0.0;
+                $updates['settlement_status'] = 'SETTLED';
+            } else {
+                $appliedPaid = round(min($paid, $cardCharge), 2);
+                $debt = round(max(0, $cardCharge - $appliedPaid), 2);
+                $updates['change_due'] = round(max(0, $paid - $cardCharge), 2);
+                $updates['settlement_status'] = $debt <= 0.004
+                    ? 'SETTLED'
+                    : ($appliedPaid > 0 ? 'PARTIAL' : 'UNPAID');
+            }
 
             $tx->update($updates);
             $tx->refresh();

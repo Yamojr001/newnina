@@ -10,7 +10,7 @@ import { AlterBalanceModal } from '../Customers/AlterBalanceModal';
 import { MergeCustomersModal } from '../Customers/MergeCustomersModal';
 import { PaymentVoucherModal } from '../Customers/PaymentVoucherModal';
 import { Plus, Search, Trash, EditPencil, Lock, Key, Bank, Coins, Network } from 'iconoir-react';
-import { appliedSalePayment } from '../../utils/saleAccounting';
+import { customerCardSaleCharge, customerCardSpotPaid } from '../../utils/saleAccounting';
 
 export const CustomersView: React.FC = () => {
   const { 
@@ -117,8 +117,11 @@ export const CustomersView: React.FC = () => {
         const d = normalizeDateStr(s.date);
         return !d || ((!fromDate || d >= fromDate) && (!toDate || d <= toDate));
       });
-      const totalPurchase = salesInInterval.reduce((acc, s) => acc + (s.grandTotal || 0), 0);
-      const spotPaymentsInInterval = salesInInterval.reduce((acc, s) => acc + appliedSalePayment(s.amountPaid, s.changeDue), 0);
+      const totalPurchase = salesInInterval.reduce((acc, s) => acc + customerCardSaleCharge(s.subtotal, s.grandTotal), 0);
+      const spotPaymentsInInterval = salesInInterval.reduce(
+        (acc, s) => acc + customerCardSpotPaid(s.subtotal, s.grandTotal, s.amountPaid, s.changeDue, s.settlementStatus),
+        0
+      );
 
       // Customer direct debt payments in interval
       const custPayments = customerPayments.filter(p => {
@@ -148,8 +151,11 @@ export const CustomersView: React.FC = () => {
         const d = normalizeDateStr(s.date);
         return Boolean(fromDate && d && d < fromDate);
       });
-      const purchasesBefore = salesBefore.reduce((acc, s) => acc + (s.grandTotal || 0), 0);
-      const spotPaidBefore = salesBefore.reduce((acc, s) => acc + appliedSalePayment(s.amountPaid, s.changeDue), 0);
+      const purchasesBefore = salesBefore.reduce((acc, s) => acc + customerCardSaleCharge(s.subtotal, s.grandTotal), 0);
+      const spotPaidBefore = salesBefore.reduce(
+        (acc, s) => acc + customerCardSpotPaid(s.subtotal, s.grandTotal, s.amountPaid, s.changeDue, s.settlementStatus),
+        0
+      );
 
       const paymentsBefore = custPayments.filter(p => {
         const d = normalizeDateStr(p.date);

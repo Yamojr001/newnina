@@ -1,5 +1,5 @@
 import React, { useState, useEffect, useMemo, useCallback } from 'react';
-import { appliedSalePayment, outstandingSaleBalance } from '../../utils/saleAccounting';
+import { appliedSalePayment, customerCardSpotPaid, customerCardUnpaid, outstandingSaleBalance } from '../../utils/saleAccounting';
 import { useERP } from '../../context/ERPContext';
 import { apiClient } from '../../services/apiClient';
 import { formatCustomerBalance } from '../../utils/customerBalance';
@@ -167,7 +167,7 @@ export const SalesPOSView: React.FC = () => {
         const payable = parseFloat(t.payable_amount) || 0;
         const paid = parseFloat(t.amount_paid) || 0;
         const changeDue = parseFloat(t.change_due) || 0;
-        const debt = outstandingSaleBalance(payable, paid, changeDue);
+        const debt = customerCardUnpaid(parseFloat(t.subtotal) || 0, payable, paid, changeDue, t.settlement_status);
 
         const subStatus =
           localSubMap.get(String(t.id)) ||
@@ -569,7 +569,7 @@ export const SalesPOSView: React.FC = () => {
                 if (checked) {
                   setSelectedCustomerName('NULL (Walk-in)');
                   setSettlementStatus('PAID');
-                  setCreditAmountPaid(grandTotal);
+                  setCreditAmountPaid(rawSubtotal);
                   setIsCustomerDropdownOpen(false);
                 } else {
                   setSelectedCustomerName('');
@@ -969,7 +969,7 @@ export const SalesPOSView: React.FC = () => {
                       type="button"
                       onClick={() => {
                         setSettlementStatus('PAID');
-                        setCreditAmountPaid(grandTotal);
+                        setCreditAmountPaid(rawSubtotal);
                       }}
                       className={`py-2 px-3 transition-colors flex items-center justify-center gap-1.5 ${
                         settlementStatus === 'PAID' ? 'bg-emerald-700 text-white' : 'bg-slate-50 text-slate-700 hover:bg-slate-100'
@@ -1023,15 +1023,15 @@ export const SalesPOSView: React.FC = () => {
                   <input
                     type="number"
                     min="0"
-                    max={grandTotal}
+                    max={rawSubtotal}
                     step="any"
                     value={creditAmountPaid}
                     onChange={(e) => setCreditAmountPaid(parseFloat(e.target.value) || 0)}
                     className="w-full mt-1 border border-rose-300 rounded p-1.5 font-mono-data font-bold text-xs bg-white text-[#091426]"
                   />
                   <div className="mt-1 text-[11px] font-bold text-rose-700 flex justify-between font-mono-data">
-                    <span>Unpaid Debt Ledger Amount:</span>
-                    <span>₦{Math.max(0, grandTotal - creditAmountPaid).toLocaleString('en-NG', { minimumFractionDigits: 2 })}</span>
+                    <span>Unpaid Debt Ledger Amount (Unit Total):</span>
+                    <span>₦{Math.max(0, rawSubtotal - creditAmountPaid).toLocaleString('en-NG', { minimumFractionDigits: 2 })}</span>
                   </div>
                   <p className="mt-1.5 text-[10px] text-rose-600 font-mono-data">
                     * Balance will be posted to customer's account debt ledger.
@@ -1434,7 +1434,9 @@ export const SalesPOSView: React.FC = () => {
                 </tr>
               ) : (
                 displayedHistoryRows.map(sale => {
-                  const isDebt = sale.settlementStatus === 'DEBT' || sale.paymentMethod === 'CREDIT' || (sale.debtAmount && sale.debtAmount > 0) || outstandingSaleBalance(sale.grandTotal, sale.amountPaid, sale.changeDue) > 0.01;
+                  const unpaidAmt = customerCardUnpaid(sale.subtotal, sale.grandTotal, sale.amountPaid, sale.changeDue, sale.settlementStatus);
+                  const spotPaidAmt = customerCardSpotPaid(sale.subtotal, sale.grandTotal, sale.amountPaid, sale.changeDue, sale.settlementStatus);
+                  const isDebt = unpaidAmt > 0.004;
                   const isSubmitted = sale.submissionStatus === 'SUBMITTED';
 
                   return (
@@ -1448,7 +1450,7 @@ export const SalesPOSView: React.FC = () => {
                             ? 'bg-rose-100 text-rose-900 border border-rose-200'
                             : 'bg-emerald-100 text-emerald-900 border border-emerald-200'
                         }`}>
-                          {isDebt ? (appliedSalePayment(sale.amountPaid, sale.changeDue) > 0 ? 'PARTIAL (DEBT)' : 'ON CREDIT (DEBT)') : 'PAID ON SPOT'}
+                          {isDebt ? (spotPaidAmt > 0 ? 'PARTIAL (DEBT)' : 'ON CREDIT (DEBT)') : 'PAID ON SPOT'}
                         </span>
                       </td>
                       <td className="px-3 py-2.5 border-r border-slate-100 text-center">
@@ -1464,7 +1466,7 @@ export const SalesPOSView: React.FC = () => {
                       </td>
                       <td className="px-3 py-2.5 text-right font-bold text-slate-700 border-r border-slate-100">{sale.items.length} items</td>
                       <td className="px-3 py-2.5 text-right font-bold text-emerald-700 border-r border-slate-100">
-                        ₦{appliedSalePayment(sale.amountPaid, sale.changeDue).toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+                        ₦{spotPaidAmt.toLocaleString('en-NG', { minimumFractionDigits: 2 })}
                       </td>
                       <td className="px-3 py-2.5 text-right font-extrabold text-[#091426] border-r border-slate-100">
                         ₦{(sale.grandTotal || 0).toLocaleString('en-NG', { minimumFractionDigits: 2 })}

@@ -27,6 +27,7 @@ import {
   Trash,
 } from 'iconoir-react';
 import { formatCustomerBalance } from '../../utils/customerBalance';
+import { customerCardSpotPaid, customerCardUnpaid } from '../../utils/saleAccounting';
 
 type DatePreset = 'today' | 'week' | 'month' | 'year' | 'all' | 'custom';
 
@@ -269,11 +270,12 @@ export const TransactionsView: React.FC = () => {
   const mapApiSaleToTransaction = (t: any): Transaction => {
     const txChannel = String(t.channel || activeChannel).toLowerCase();
     const isOfficialTx = txChannel === 'official';
+    const subtotalVal = parseFloat(t.subtotal) || 0;
     const payable = parseFloat(t.payable_amount) || 0;
     const paid = parseFloat(t.amount_paid) || 0;
     const change = parseFloat(t.change_due) || 0;
-    const applied = Math.min(payable, Math.max(0, paid - change));
-    const debt = Math.max(0, Math.round((payable - applied) * 100) / 100);
+    const applied = customerCardSpotPaid(subtotalVal, payable, paid, change, t.settlement_status);
+    const debt = customerCardUnpaid(subtotalVal, payable, paid, change, t.settlement_status);
     return {
       id: t.receipt_no ? String(t.receipt_no) : String(t.id),
       sourceId: Number(t.id),

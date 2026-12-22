@@ -77,8 +77,9 @@ export const EditSaleModal: React.FC<EditSaleModalProps> = ({
   const grandTotal = calculation.payableAmount;
 
   const isDebt = settlementStatus === 'DEBT';
-  const effectiveAmountPaid = isDebt ? Math.min(amountPaidInput, grandTotal) : grandTotal;
-  const debtAmount = Math.max(0, grandTotal - effectiveAmountPaid);
+  const cardCharge = rawSubtotal > 0.004 ? rawSubtotal : grandTotal;
+  const effectiveAmountPaid = isDebt ? Math.min(amountPaidInput, cardCharge) : cardCharge;
+  const debtAmount = Math.max(0, cardCharge - effectiveAmountPaid);
 
   // Channel-safe payment method options
   const paymentMethodOptions: Array<{ value: 'CASH' | 'BANK' | 'CHEQUE' | 'CREDIT'; label: string }> = isVat
@@ -522,7 +523,7 @@ export const EditSaleModal: React.FC<EditSaleModalProps> = ({
               <input
                 type="number"
                 min="0"
-                max={grandTotal}
+                max={cardCharge}
                 step="any"
                 value={amountPaidInput || ''}
                 onChange={(e) => setAmountPaidInput(parseFloat(e.target.value) || 0)}
@@ -530,7 +531,7 @@ export const EditSaleModal: React.FC<EditSaleModalProps> = ({
                 className="w-full border border-rose-300 p-2 font-mono text-sm font-semibold rounded-md bg-white text-rose-900 focus:outline-none"
               />
               <div className="flex justify-between text-[11px] font-mono text-rose-800 pt-1">
-                <span>Remaining Debt:</span>
+                <span>Remaining Debt (Unit Total ₦{cardCharge.toLocaleString('en-NG', { minimumFractionDigits: 2 })}):</span>
                 <span className="font-semibold text-rose-700">
                   -₦{debtAmount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}
                 </span>

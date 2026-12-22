@@ -11,6 +11,7 @@ use App\Models\SystemSetting;
 use App\Models\AuditLog;
 use App\Models\User;
 use App\Support\AdminPinVerifier;
+use App\Support\CustomerCardAccounting;
 use Illuminate\Http\Request;
 use Illuminate\Http\JsonResponse;
 use Illuminate\Support\Facades\Cache;
@@ -321,12 +322,23 @@ class CustomerController extends Controller
             ->get();
 
         foreach ($txRows as $tx) {
-            $payable = round((float) $tx->payable_amount, 2);
-            $rawApplied = max(0.0, (float) $tx->amount_paid - (float) $tx->change_due);
-            $appliedPaid = round(min($rawApplied, $payable), 2);
-            $debtPart = round(max(0.0, $payable - $appliedPaid), 2);
+            $charge = CustomerCardAccounting::chargeAmount((float) $tx->subtotal, (float) $tx->payable_amount);
+            $appliedPaid = CustomerCardAccounting::spotPaidAmount(
+                (float) $tx->subtotal,
+                (float) $tx->payable_amount,
+                (float) $tx->amount_paid,
+                (float) $tx->change_due,
+                $tx->settlement_status
+            );
+            $debtPart = CustomerCardAccounting::unpaidAmount(
+                (float) $tx->subtotal,
+                (float) $tx->payable_amount,
+                (float) $tx->amount_paid,
+                (float) $tx->change_due,
+                $tx->settlement_status
+            );
 
-            if ($appliedPaid >= $payable && $payable > 0) {
+            if ($debtPart <= 0.004 && $charge > 0) {
                 $desc = "Sales Invoice #{$tx->receipt_no} ({$tx->payment_method}) — Paid in Full";
             } elseif ($appliedPaid > 0) {
                 $desc = "Sales Invoice #{$tx->receipt_no} ({$tx->payment_method}) — Spot Paid: ₦" . number_format($appliedPaid, 2) . ", Unpaid: ₦" . number_format($debtPart, 2);
@@ -346,7 +358,7 @@ class CustomerController extends Controller
                 'type' => 'CREDIT_SALE',
                 'reference_no' => $tx->receipt_no,
                 'description' => $desc,
-                'debit' => $payable,
+                'debit' => $charge,
                 'credit' => $appliedPaid,
                 'payment_method' => $tx->payment_method,
                 'bank_name' => $tx->bank_name,
@@ -1209,12 +1221,16 @@ class CustomerController extends Controller
             ? (float) $cust->official_opening_debt
             : (float) $cust->cash_opening_debt;
 
+        $chargeSql = CustomerCardAccounting::chargeSql();
+        $spotPaidSql = CustomerCardAccounting::spotPaidSql();
+        $unpaidSql = CustomerCardAccounting::unpaidSql();
+
         // 1. ENTIRE ALL-TIME BALANCE (never affected by date filter)
         $allTimeUnpaidSales = (float) DB::table('transactions')
             ->where('channel', $channel)
             ->where('customer_id', $cust->id)
             ->whereNotIn('status', ['CANCELLED', 'Cancelled', 'VOIDED'])
-            ->sum(DB::raw('CASE WHEN payable_amount > GREATEST(0, amount_paid - change_due) THEN payable_amount - GREATEST(0, amount_paid - change_due) ELSE 0 END'));
+            ->sum(DB::raw($unpaidSql));
 
         $allTimePayments = (float) DB::table('customer_payments')
             ->where('channel', $channel)
@@ -1243,10 +1259,8 @@ class CustomerController extends Controller
         if ($toDate !== null) {
             $txPeriodQuery->where('date', '<=', $toDate);
         }
-        $purchases = (float) (clone $txPeriodQuery)->sum('payable_amount');
-        $spotPaid = (float) (clone $txPeriodQuery)->sum(
-            DB::raw('LEAST(payable_amount, GREATEST(0, amount_paid - change_due))')
-        );
+        $purchases = (float) (clone $txPeriodQuery)->sum(DB::raw($chargeSql));
+        $spotPaid = (float) (clone $txPeriodQuery)->sum(DB::raw($spotPaidSql));
 
         $payPeriodQuery = DB::table('customer_payments')
             ->where('channel', $channel)
@@ -1279,7 +1293,7 @@ class CustomerController extends Controller
                 ->where('customer_id', $cust->id)
                 ->whereNotIn('status', ['CANCELLED', 'Cancelled', 'VOIDED'])
                 ->where('date', '<', $fromDate)
-                ->sum(DB::raw('CASE WHEN payable_amount > GREATEST(0, amount_paid - change_due) THEN payable_amount - GREATEST(0, amount_paid - change_due) ELSE 0 END'));
+                ->sum(DB::raw($unpaidSql));
 
             $payBefore = (float) DB::table('customer_payments')
                 ->where('channel', $channel)
