@@ -253,52 +253,62 @@ export const ReceiptModal: React.FC = () => {
               </tr>
             </thead>
             <tbody className="divide-y divide-[#c5c6cd]/50">
-              {viewReceipt.items.map((item, idx) => {
-                const discPercent = item.discountPercent || 0;
-                const vatRate = isReceiptVat ? (item.vatRate || 0.075) : 0;
-                const line = calculateSaleLine({
-                  quantity: item.qty,
-                  unitPrice: item.unitPrice,
-                  discountPercent: discPercent,
-                  vatRate,
-                });
-                const itemGrossTotal = line.subtotal;
-                const discAmount = line.discountAmount;
-                const vatAmount = line.vatAmount;
-                const itemPayable = line.payableAmount;
+              {(() => {
+                // Legacy imported invoices stored header discount_amount while sale_items.discount_percent was NULL (0).
+                // When header discountTotal > 0 and no line item has a per-line discountPercent, derive the proportional rate for display.
+                const hasLineDiscount = viewReceipt.items.some(i => (i.discountPercent || 0) > 0);
+                const legacyDiscountPct =
+                  !hasLineDiscount && (viewReceipt.discountTotal || 0) > 0 && (viewReceipt.subtotal || 0) > 0
+                    ? ((viewReceipt.discountTotal || 0) / viewReceipt.subtotal) * 100
+                    : 0;
 
-                return (
-                  <tr key={idx} className="hover:bg-slate-50/50 transition-colors">
-                    <td className="p-2 text-center font-mono-data font-bold text-slate-700 text-xs border-r border-[#c5c6cd]/40">
-                      {idx + 1}
-                    </td>
-                    <td className="p-2 text-left font-bold text-[#091426] text-xs sm:text-[13px] break-words border-r border-[#c5c6cd]/40">
-                      {item.name}
-                    </td>
-                    <td className="p-2 font-mono-data text-center nowrap-price whitespace-nowrap text-xs text-slate-800 border-r border-[#c5c6cd]/40">
-                      {(item.unitPrice || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                    </td>
-                    <td 
-                      className="p-2 text-center font-bold text-xs sm:text-[13px] text-[#091426] nowrap-price whitespace-nowrap border-r border-[#c5c6cd]/40 invoice-qty-col" 
-                      style={{ fontWeight: 700 }}
-                    >
-                      {item.qty.toLocaleString('en-US')}
-                    </td>
-                    <td className="p-2 font-mono-data text-center text-slate-800 nowrap-price whitespace-nowrap text-xs border-r border-[#c5c6cd]/40">
-                      {itemGrossTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                    </td>
-                    <td className="p-2 font-mono-data text-center nowrap-price whitespace-nowrap text-xs text-slate-800 border-r border-[#c5c6cd]/40">
-                      {(discAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                    </td>
-                    <td className="p-2 font-mono-data text-center nowrap-price whitespace-nowrap text-xs text-slate-800 border-r border-[#c5c6cd]/40">
-                      {(vatAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                    </td>
-                    <td className="p-2 font-mono-data text-center font-black text-xs text-[#091426] nowrap-price whitespace-nowrap">
-                      {itemPayable.toLocaleString('en-US', { minimumFractionDigits: 2 })}
-                    </td>
-                  </tr>
-                );
-              })}
+                return viewReceipt.items.map((item, idx) => {
+                  const discPercent = (item.discountPercent || 0) > 0 ? (item.discountPercent || 0) : legacyDiscountPct;
+                  const vatRate = isReceiptVat ? (item.vatRate || 0.075) : 0;
+                  const line = calculateSaleLine({
+                    quantity: item.qty,
+                    unitPrice: item.unitPrice,
+                    discountPercent: discPercent,
+                    vatRate,
+                  });
+                  const itemGrossTotal = line.subtotal;
+                  const discAmount = line.discountAmount;
+                  const vatAmount = line.vatAmount;
+                  const itemPayable = line.payableAmount;
+
+                  return (
+                    <tr key={idx} className="hover:bg-slate-50/50 transition-colors">
+                      <td className="p-2 text-center font-mono-data font-bold text-slate-700 text-xs border-r border-[#c5c6cd]/40">
+                        {idx + 1}
+                      </td>
+                      <td className="p-2 text-left font-bold text-[#091426] text-xs sm:text-[13px] break-words border-r border-[#c5c6cd]/40">
+                        {item.name}
+                      </td>
+                      <td className="p-2 font-mono-data text-center nowrap-price whitespace-nowrap text-xs text-slate-800 border-r border-[#c5c6cd]/40">
+                        {(item.unitPrice || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                      </td>
+                      <td 
+                        className="p-2 text-center font-bold text-xs sm:text-[13px] text-[#091426] nowrap-price whitespace-nowrap border-r border-[#c5c6cd]/40 invoice-qty-col" 
+                        style={{ fontWeight: 700 }}
+                      >
+                        {item.qty.toLocaleString('en-US')}
+                      </td>
+                      <td className="p-2 font-mono-data text-center text-slate-800 nowrap-price whitespace-nowrap text-xs border-r border-[#c5c6cd]/40">
+                        {itemGrossTotal.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                      </td>
+                      <td className="p-2 font-mono-data text-center nowrap-price whitespace-nowrap text-xs text-slate-800 border-r border-[#c5c6cd]/40">
+                        {(discAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                      </td>
+                      <td className="p-2 font-mono-data text-center nowrap-price whitespace-nowrap text-xs text-slate-800 border-r border-[#c5c6cd]/40">
+                        {(vatAmount || 0).toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                      </td>
+                      <td className="p-2 font-mono-data text-center font-black text-xs text-[#091426] nowrap-price whitespace-nowrap">
+                        {itemPayable.toLocaleString('en-US', { minimumFractionDigits: 2 })}
+                      </td>
+                    </tr>
+                  );
+                });
+              })()}
             </tbody>
           </table>
         </div>
