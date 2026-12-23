@@ -514,13 +514,13 @@ export const CustomerDebtsView: React.FC = () => {
                     <td className="p-3 font-semibold text-slate-900">{sale.receiptNo || sale.id}</td>
                     <td className="p-3 font-sans font-medium text-slate-900">{sale.customerName}</td>
                     <td className="p-3 text-right font-medium text-slate-900">
-                      ₦{customerCardSaleCharge(sale.subtotal, sale.grandTotal).toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+                      ₦{customerCardSaleCharge(sale.subtotal, sale.grandTotal, sale.cardBillingBasis ?? 'total').toLocaleString('en-NG', { minimumFractionDigits: 2 })}
                     </td>
                     <td className="p-3 text-right font-medium text-emerald-700">
-                      ₦{customerCardSpotPaid(sale.subtotal, sale.grandTotal, sale.amountPaid, sale.changeDue, sale.settlementStatus).toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+                      ₦{customerCardSpotPaid(sale.subtotal, sale.grandTotal, sale.amountPaid, sale.changeDue, sale.settlementStatus, sale.cardBillingBasis ?? 'total').toLocaleString('en-NG', { minimumFractionDigits: 2 })}
                     </td>
                     <td className="p-3 text-right font-semibold text-amber-800">
-                      ₦{customerCardUnpaid(sale.subtotal, sale.grandTotal, sale.amountPaid, sale.changeDue, sale.settlementStatus).toLocaleString('en-NG', { minimumFractionDigits: 2 })}
+                      ₦{customerCardUnpaid(sale.subtotal, sale.grandTotal, sale.amountPaid, sale.changeDue, sale.settlementStatus, sale.cardBillingBasis ?? 'total').toLocaleString('en-NG', { minimumFractionDigits: 2 })}
                     </td>
                     <td className="p-3 text-center font-sans">
                       <button

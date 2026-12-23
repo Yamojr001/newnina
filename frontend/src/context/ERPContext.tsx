@@ -1569,13 +1569,15 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
             vatTotal: parseFloat(t.vat_amount) || 0,
             discountTotal: parseFloat(t.discount_amount) || 0,
             grandTotal: parseFloat(t.payable_amount) || 0,
+            cardBillingBasis: (t.card_billing_basis === 'unit_total' ? 'unit_total' : 'total') as 'total' | 'unit_total',
             amountPaid: parseFloat(t.amount_paid) || 0,
             debtAmount: customerCardUnpaid(
               parseFloat(t.subtotal) || 0,
               parseFloat(t.payable_amount) || 0,
               parseFloat(t.amount_paid) || 0,
               parseFloat(t.change_due) || 0,
-              t.settlement_status
+              t.settlement_status,
+              t.card_billing_basis === 'unit_total' ? 'unit_total' : 'total'
             ),
             changeDue: parseFloat(t.change_due) || 0,
             paymentMethod: t.payment_method || (isOfficialTx ? 'BANK' : 'CASH'),
@@ -2319,7 +2321,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     }
 
     const posUnpaidDebt = custSales.reduce((sum, sale) => {
-      return sum + customerCardUnpaid(sale.subtotal, sale.grandTotal, sale.amountPaid, sale.changeDue, sale.settlementStatus);
+      return sum + customerCardUnpaid(sale.subtotal, sale.grandTotal, sale.amountPaid, sale.changeDue, sale.settlementStatus, sale.cardBillingBasis ?? 'total');
     }, 0);
 
     // Debt Recovery Receipts strictly filtered by channel scope
@@ -2454,9 +2456,10 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     for (const s of custSales) {
       const ref = s.receiptNo || s.id;
       if (!recordedRefs.has(ref) && !recordedRefs.has(s.id) && !recordedRefs.has(s.receiptNo)) {
-        const charge = customerCardSaleCharge(s.subtotal, s.grandTotal);
-        const spotPaid = customerCardSpotPaid(s.subtotal, s.grandTotal, s.amountPaid, s.changeDue, s.settlementStatus);
-        const debtPart = customerCardUnpaid(s.subtotal, s.grandTotal, s.amountPaid, s.changeDue, s.settlementStatus);
+        const basis = s.cardBillingBasis ?? 'total';
+        const charge = customerCardSaleCharge(s.subtotal, s.grandTotal, basis);
+        const spotPaid = customerCardSpotPaid(s.subtotal, s.grandTotal, s.amountPaid, s.changeDue, s.settlementStatus, basis);
+        const debtPart = customerCardUnpaid(s.subtotal, s.grandTotal, s.amountPaid, s.changeDue, s.settlementStatus, basis);
         const desc = debtPart <= 0.004
           ? `Sales Checkout #${ref} (${s.items?.length || 0} items) - Paid in Full`
           : (spotPaid > 0
@@ -2958,7 +2961,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
     const invNumber = `PENDING-${Date.now()}`;
 
     const isCredit = activeSettlement === 'DEBT' || paymentMethod === 'CREDIT';
-    const cardCharge = customerCardSaleCharge(subtotal, grandTotal);
+    const cardCharge = customerCardSaleCharge(subtotal, grandTotal, 'unit_total');
     const effectiveAmountPaid = isCredit ? (amountPaid !== undefined ? amountPaid : 0) : cardCharge;
     const changeDue = Math.max(0, effectiveAmountPaid - cardCharge);
     const appliedPaid = Math.max(0, effectiveAmountPaid - changeDue);
@@ -3000,6 +3003,7 @@ export const ERPProvider: React.FC<ERPProviderProps> = ({ children, initialScope
       vatTotal,
       discountTotal,
       grandTotal,
+      cardBillingBasis: 'unit_total',
       status,
       payableWords: `NAIRA ${Math.round(grandTotal)} ONLY.`,
       submissionStatus: 'UNSUBMITTED',

@@ -322,20 +322,23 @@ class CustomerController extends Controller
             ->get();
 
         foreach ($txRows as $tx) {
-            $charge = CustomerCardAccounting::chargeAmount((float) $tx->subtotal, (float) $tx->payable_amount);
+            $basis = $tx->card_billing_basis ?? CustomerCardAccounting::BASIS_TOTAL;
+            $charge = CustomerCardAccounting::chargeAmount((float) $tx->subtotal, (float) $tx->payable_amount, $basis);
             $appliedPaid = CustomerCardAccounting::spotPaidAmount(
                 (float) $tx->subtotal,
                 (float) $tx->payable_amount,
                 (float) $tx->amount_paid,
                 (float) $tx->change_due,
-                $tx->settlement_status
+                $tx->settlement_status,
+                $basis
             );
             $debtPart = CustomerCardAccounting::unpaidAmount(
                 (float) $tx->subtotal,
                 (float) $tx->payable_amount,
                 (float) $tx->amount_paid,
                 (float) $tx->change_due,
-                $tx->settlement_status
+                $tx->settlement_status,
+                $basis
             );
 
             if ($debtPart <= 0.004 && $charge > 0) {

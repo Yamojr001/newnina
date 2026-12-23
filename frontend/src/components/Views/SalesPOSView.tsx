@@ -167,7 +167,8 @@ export const SalesPOSView: React.FC = () => {
         const payable = parseFloat(t.payable_amount) || 0;
         const paid = parseFloat(t.amount_paid) || 0;
         const changeDue = parseFloat(t.change_due) || 0;
-        const debt = customerCardUnpaid(parseFloat(t.subtotal) || 0, payable, paid, changeDue, t.settlement_status);
+        const basis: 'total' | 'unit_total' = t.card_billing_basis === 'unit_total' ? 'unit_total' : 'total';
+        const debt = customerCardUnpaid(parseFloat(t.subtotal) || 0, payable, paid, changeDue, t.settlement_status, basis);
 
         const subStatus =
           localSubMap.get(String(t.id)) ||
@@ -203,6 +204,7 @@ export const SalesPOSView: React.FC = () => {
           vatTotal: parseFloat(t.vat_amount) || 0,
           discountTotal: parseFloat(t.discount_amount) || 0,
           grandTotal: payable,
+          cardBillingBasis: basis,
           amountPaid: paid,
           debtAmount: debt,
           changeDue,
@@ -1434,8 +1436,9 @@ export const SalesPOSView: React.FC = () => {
                 </tr>
               ) : (
                 displayedHistoryRows.map(sale => {
-                  const unpaidAmt = customerCardUnpaid(sale.subtotal, sale.grandTotal, sale.amountPaid, sale.changeDue, sale.settlementStatus);
-                  const spotPaidAmt = customerCardSpotPaid(sale.subtotal, sale.grandTotal, sale.amountPaid, sale.changeDue, sale.settlementStatus);
+                  const basis = sale.cardBillingBasis ?? 'total';
+                  const unpaidAmt = customerCardUnpaid(sale.subtotal, sale.grandTotal, sale.amountPaid, sale.changeDue, sale.settlementStatus, basis);
+                  const spotPaidAmt = customerCardSpotPaid(sale.subtotal, sale.grandTotal, sale.amountPaid, sale.changeDue, sale.settlementStatus, basis);
                   const isDebt = unpaidAmt > 0.004;
                   const isSubmitted = sale.submissionStatus === 'SUBMITTED';
 

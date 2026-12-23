@@ -20,6 +20,7 @@ class Transaction extends Model
         'discount_amount',
         'vat_amount',
         'payable_amount',
+        'card_billing_basis',
         'amount_paid',
         'change_due',
         'payment_method',

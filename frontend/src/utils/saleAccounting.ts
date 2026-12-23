@@ -22,38 +22,46 @@ export const outstandingSaleBalance = (payableAmount = 0, amountPaid = 0, change
   roundSaleAmount(Math.max(0, payableAmount - appliedSalePayment(amountPaid, changeDue)));
 
 /**
- * Customer Card & Customer Ledger accounting helpers (Unit Total / `subtotal` basis).
- * Paid-on-spot invoices settle the full `subtotal` (₦0.00 unpaid); credit/partial invoices
- * debit `subtotal`, credit actual spot deposit, and carry `subtotal - spotPaid` as debt.
+ * Customer Card & Customer Ledger accounting helpers (per-invoice billing basis).
+ * - 'total' (default for historical invoices): uses `grandTotal` (payable_amount) so past balances never change.
+ * - 'unit_total' (all upcoming Official & Cash invoices): uses `subtotal` (Unit Total before discount & VAT).
  */
-export const customerCardSaleCharge = (subtotal = 0, grandTotal = 0): number =>
-  roundSaleAmount(subtotal > 0.004 ? subtotal : grandTotal);
+export type CardBillingBasis = 'total' | 'unit_total';
+
+export const normalizeCardBillingBasis = (basis?: string | null): CardBillingBasis =>
+  String(basis || '').trim().toLowerCase() === 'unit_total' ? 'unit_total' : 'total';
+
+export const customerCardSaleCharge = (
+  subtotal = 0,
+  grandTotal = 0,
+  basis: CardBillingBasis = 'total'
+): number =>
+  normalizeCardBillingBasis(basis) === 'unit_total'
+    ? roundSaleAmount(subtotal > 0.004 ? subtotal : grandTotal)
+    : roundSaleAmount(grandTotal);
 
 export const customerCardSpotPaid = (
   subtotal = 0,
   grandTotal = 0,
   amountPaid = 0,
   changeDue = 0,
-  settlementStatus?: string
+  settlementStatus?: string,
+  basis: CardBillingBasis = 'total'
 ): number => {
-  const charge = customerCardSaleCharge(subtotal, grandTotal);
+  const normBasis = normalizeCardBillingBasis(basis);
+  const charge = customerCardSaleCharge(subtotal, grandTotal, normBasis);
   if (charge <= 0.004) return 0;
-  const statusUpper = String(settlementStatus || '').trim().toUpperCase();
-  if (statusUpper === 'PAID' || statusUpper === 'SETTLED') {
-    return charge;
-  }
   const rawApplied = appliedSalePayment(amountPaid, changeDue);
-  if (rawApplied >= charge - 0.004) {
+
+  if (normBasis === 'total') {
+    return roundSaleAmount(Math.min(charge, rawApplied));
+  }
+
+  const statusUpper = String(settlementStatus || '').trim().toUpperCase();
+  if (statusUpper === 'PAID' || statusUpper === 'SETTLED' || rawApplied >= charge - 0.004) {
     return charge;
   }
-  if (
-    !['DEBT', 'PARTIAL', 'UNPAID'].includes(statusUpper) &&
-    grandTotal > 0.004 &&
-    amountPaid > 0.004 &&
-    rawApplied >= grandTotal - 0.02
-  ) {
-    return charge;
-  }
+
   return roundSaleAmount(Math.min(charge, rawApplied));
 };
 
@@ -62,10 +70,12 @@ export const customerCardUnpaid = (
   grandTotal = 0,
   amountPaid = 0,
   changeDue = 0,
-  settlementStatus?: string
+  settlementStatus?: string,
+  basis: CardBillingBasis = 'total'
 ): number => {
-  const charge = customerCardSaleCharge(subtotal, grandTotal);
-  const spot = customerCardSpotPaid(subtotal, grandTotal, amountPaid, changeDue, settlementStatus);
+  const normBasis = normalizeCardBillingBasis(basis);
+  const charge = customerCardSaleCharge(subtotal, grandTotal, normBasis);
+  const spot = customerCardSpotPaid(subtotal, grandTotal, amountPaid, changeDue, settlementStatus, normBasis);
   const diff = roundSaleAmount(Math.max(0, charge - spot));
   return diff < 0.005 ? 0 : diff;
 };

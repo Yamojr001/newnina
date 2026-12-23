@@ -220,6 +220,7 @@ export interface Transaction {
   vatTotal: number;
   discountTotal: number;
   grandTotal: number;
+  cardBillingBasis?: 'total' | 'unit_total';
   status: 'Completed' | 'Processing' | 'Overdue' | 'Archived' | 'Unpaid' | 'Partially Paid' | 'Cancelled' | 'Voided';
   payableWords?: string;
   submissionStatus?: 'UNSUBMITTED' | 'SUBMITTED';

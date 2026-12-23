@@ -197,20 +197,23 @@ class TransactionController extends Controller
 
             foreach ($txList as $tx) {
                 $isCancelled = in_array(strtoupper((string) $tx->status), ['CANCELLED', 'VOIDED'], true);
-                $charge = CustomerCardAccounting::chargeAmount((float) $tx->subtotal, (float) $tx->payable_amount);
+                $basis = $tx->card_billing_basis ?? CustomerCardAccounting::BASIS_TOTAL;
+                $charge = CustomerCardAccounting::chargeAmount((float) $tx->subtotal, (float) $tx->payable_amount, $basis);
                 $appliedPaid = $isCancelled ? 0.0 : CustomerCardAccounting::spotPaidAmount(
                     (float) $tx->subtotal,
                     (float) $tx->payable_amount,
                     (float) $tx->amount_paid,
                     (float) $tx->change_due,
-                    $tx->settlement_status
+                    $tx->settlement_status,
+                    $basis
                 );
                 $debtPart = $isCancelled ? 0.0 : CustomerCardAccounting::unpaidAmount(
                     (float) $tx->subtotal,
                     (float) $tx->payable_amount,
                     (float) $tx->amount_paid,
                     (float) $tx->change_due,
-                    $tx->settlement_status
+                    $tx->settlement_status,
+                    $basis
                 );
                 $settlement = $isCancelled
                     ? 'CANCELLED'
@@ -575,11 +578,12 @@ class TransactionController extends Controller
             $paid = round((float) $validated['amount_paid'], 2);
             $requestedSettlement = strtoupper((string) ($validated['settlement_status'] ?? ''));
 
-            // Customer Card & Debt accounting uses Unit Total (`subtotal`).
-            $cardCharge = CustomerCardAccounting::chargeAmount($subtotal, $payable);
+            // All upcoming Official & Cash invoices use Unit Total (`subtotal`) on Customer Cards & Ledgers.
+            $billingBasis = CustomerCardAccounting::BASIS_UNIT_TOTAL;
+            $cardCharge = CustomerCardAccounting::chargeAmount($subtotal, $payable, $billingBasis);
             $isPaidOnSpot = $requestedSettlement === 'PAID' || $requestedSettlement === 'SETTLED'
                 || ($requestedSettlement !== 'DEBT' && $requestedSettlement !== 'UNPAID' && $requestedSettlement !== 'PARTIAL'
-                    && CustomerCardAccounting::isSettledOnSpot($subtotal, $payable, $paid, 0.0, null));
+                    && CustomerCardAccounting::isSettledOnSpot($subtotal, $payable, $paid, 0.0, null, $billingBasis));
 
             if ($isPaidOnSpot) {
                 $paid = max($paid, $cardCharge);
@@ -608,6 +612,7 @@ class TransactionController extends Controller
                 'discount_amount' => $discount,
                 'vat_amount' => $vat,
                 'payable_amount' => $payable,
+                'card_billing_basis' => $billingBasis,
                 'amount_paid' => $paid,
                 'change_due' => $changeDue,
                 'payment_method' => $validated['payment_method'],
@@ -929,14 +934,15 @@ class TransactionController extends Controller
 
             $subtotalVal = (float) ($updates['subtotal'] ?? $tx->subtotal);
             $payable = (float) ($updates['payable_amount'] ?? $tx->payable_amount);
+            $billingBasis = CustomerCardAccounting::normalizeBasis($tx->card_billing_basis ?? CustomerCardAccounting::BASIS_TOTAL);
             $requestedSettlement = array_key_exists('settlement_status', $validated)
                 ? strtoupper((string) ($validated['settlement_status'] ?? ''))
                 : '';
 
-            $cardCharge = CustomerCardAccounting::chargeAmount($subtotalVal, $payable);
+            $cardCharge = CustomerCardAccounting::chargeAmount($subtotalVal, $payable, $billingBasis);
             $isPaidOnSpot = in_array($requestedSettlement, ['PAID', 'SETTLED'], true)
                 || ($requestedSettlement === '' && !array_key_exists('amount_paid', $validated)
-                    && CustomerCardAccounting::isSettledOnSpot($subtotalVal, $payable, $paid, (float) $tx->change_due, $tx->settlement_status))
+                    && CustomerCardAccounting::isSettledOnSpot($subtotalVal, $payable, $paid, (float) $tx->change_due, $tx->settlement_status, $billingBasis))
                 || ($requestedSettlement === '' && array_key_exists('amount_paid', $validated)
                     && $paid >= $cardCharge - 0.004);
 

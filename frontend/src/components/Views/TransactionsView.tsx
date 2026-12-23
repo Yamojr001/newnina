@@ -274,8 +274,9 @@ export const TransactionsView: React.FC = () => {
     const payable = parseFloat(t.payable_amount) || 0;
     const paid = parseFloat(t.amount_paid) || 0;
     const change = parseFloat(t.change_due) || 0;
-    const applied = customerCardSpotPaid(subtotalVal, payable, paid, change, t.settlement_status);
-    const debt = customerCardUnpaid(subtotalVal, payable, paid, change, t.settlement_status);
+    const basis: 'total' | 'unit_total' = t.card_billing_basis === 'unit_total' ? 'unit_total' : 'total';
+    const applied = customerCardSpotPaid(subtotalVal, payable, paid, change, t.settlement_status, basis);
+    const debt = customerCardUnpaid(subtotalVal, payable, paid, change, t.settlement_status, basis);
     return {
       id: t.receipt_no ? String(t.receipt_no) : String(t.id),
       sourceId: Number(t.id),
@@ -314,6 +315,7 @@ export const TransactionsView: React.FC = () => {
       vatTotal: parseFloat(t.vat_amount) || 0,
       discountTotal: parseFloat(t.discount_amount) || 0,
       grandTotal: payable,
+      cardBillingBasis: basis,
       status:
         t.status === 'CANCELLED'
           ? 'Cancelled'

@@ -117,9 +117,12 @@ export const CustomersView: React.FC = () => {
         const d = normalizeDateStr(s.date);
         return !d || ((!fromDate || d >= fromDate) && (!toDate || d <= toDate));
       });
-      const totalPurchase = salesInInterval.reduce((acc, s) => acc + customerCardSaleCharge(s.subtotal, s.grandTotal), 0);
+      const totalPurchase = salesInInterval.reduce(
+        (acc, s) => acc + customerCardSaleCharge(s.subtotal, s.grandTotal, s.cardBillingBasis ?? 'total'),
+        0
+      );
       const spotPaymentsInInterval = salesInInterval.reduce(
-        (acc, s) => acc + customerCardSpotPaid(s.subtotal, s.grandTotal, s.amountPaid, s.changeDue, s.settlementStatus),
+        (acc, s) => acc + customerCardSpotPaid(s.subtotal, s.grandTotal, s.amountPaid, s.changeDue, s.settlementStatus, s.cardBillingBasis ?? 'total'),
         0
       );
 
@@ -151,9 +154,12 @@ export const CustomersView: React.FC = () => {
         const d = normalizeDateStr(s.date);
         return Boolean(fromDate && d && d < fromDate);
       });
-      const purchasesBefore = salesBefore.reduce((acc, s) => acc + customerCardSaleCharge(s.subtotal, s.grandTotal), 0);
+      const purchasesBefore = salesBefore.reduce(
+        (acc, s) => acc + customerCardSaleCharge(s.subtotal, s.grandTotal, s.cardBillingBasis ?? 'total'),
+        0
+      );
       const spotPaidBefore = salesBefore.reduce(
-        (acc, s) => acc + customerCardSpotPaid(s.subtotal, s.grandTotal, s.amountPaid, s.changeDue, s.settlementStatus),
+        (acc, s) => acc + customerCardSpotPaid(s.subtotal, s.grandTotal, s.amountPaid, s.changeDue, s.settlementStatus, s.cardBillingBasis ?? 'total'),
         0
       );
 

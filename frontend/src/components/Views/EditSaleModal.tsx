@@ -77,7 +77,8 @@ export const EditSaleModal: React.FC<EditSaleModalProps> = ({
   const grandTotal = calculation.payableAmount;
 
   const isDebt = settlementStatus === 'DEBT';
-  const cardCharge = rawSubtotal > 0.004 ? rawSubtotal : grandTotal;
+  const usesUnitTotal = sale?.cardBillingBasis === 'unit_total';
+  const cardCharge = usesUnitTotal ? (rawSubtotal > 0.004 ? rawSubtotal : grandTotal) : grandTotal;
   const effectiveAmountPaid = isDebt ? Math.min(amountPaidInput, cardCharge) : cardCharge;
   const debtAmount = Math.max(0, cardCharge - effectiveAmountPaid);
 
@@ -531,7 +532,10 @@ export const EditSaleModal: React.FC<EditSaleModalProps> = ({
                 className="w-full border border-rose-300 p-2 font-mono text-sm font-semibold rounded-md bg-white text-rose-900 focus:outline-none"
               />
               <div className="flex justify-between text-[11px] font-mono text-rose-800 pt-1">
-                <span>Remaining Debt (Unit Total ₦{cardCharge.toLocaleString('en-NG', { minimumFractionDigits: 2 })}):</span>
+                <span>
+                  Remaining Debt ({usesUnitTotal ? 'Unit Total' : 'Invoice Total'} ₦
+                  {cardCharge.toLocaleString('en-NG', { minimumFractionDigits: 2 })}):
+                </span>
                 <span className="font-semibold text-rose-700">
                   -₦{debtAmount.toLocaleString('en-NG', { minimumFractionDigits: 2 })}
                 </span>
